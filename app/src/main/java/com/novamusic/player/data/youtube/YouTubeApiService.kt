@@ -177,7 +177,7 @@ class YouTubeApiService(
 
         fun parseSearchResponse(rawJson: String): YouTubeSearchPage {
             val root = JSONObject(rawJson)
-            val nextPageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val nextPageToken = root.safeOptString("nextPageToken").takeIf { it.isNotBlank() }
             val pageInfo = root.optJSONObject("pageInfo")
             val totalResults = pageInfo?.optInt("totalResults", 0) ?: 0
             val itemsArray = root.optJSONArray("items")
@@ -186,14 +186,14 @@ class YouTubeApiService(
                 for (i in 0 until itemsArray.length()) {
                     val obj = itemsArray.optJSONObject(i) ?: continue
                     val idObj = obj.optJSONObject("id") ?: continue
-                    val videoId = idObj.optString("videoId").trim()
+                    val videoId = idObj.safeOptString("videoId").trim()
                     if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
                     val snippet = obj.optJSONObject("snippet") ?: continue
-                    val rawTitle = snippet.optString("title").trim()
-                    val channelTitle = snippet.optString("channelTitle").trim()
-                    val channelId = snippet.optString("channelId").trim()
-                    val publishedAt = snippet.optString("publishedAt").takeIf { it.isNotBlank() }
-                    val description = snippet.optString("description").trim()
+                    val rawTitle = snippet.safeOptString("title").trim()
+                    val channelTitle = snippet.safeOptString("channelTitle").trim()
+                    val channelId = snippet.safeOptString("channelId").trim()
+                    val publishedAt = snippet.safeOptString("publishedAt").takeIf { it.isNotBlank() }
+                    val description = snippet.safeOptString("description").trim()
                     val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
                     items.add(
                         YouTubeVideoItem(
@@ -217,7 +217,7 @@ class YouTubeApiService(
 
         fun parseVideosListResponse(rawJson: String): YouTubeSearchPage {
             val root = JSONObject(rawJson)
-            val nextPageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val nextPageToken = root.safeOptString("nextPageToken").takeIf { it.isNotBlank() }
             val pageInfo = root.optJSONObject("pageInfo")
             val totalResults = pageInfo?.optInt("totalResults", 0) ?: 0
             val itemsArray = root.optJSONArray("items")
@@ -225,18 +225,18 @@ class YouTubeApiService(
             if (itemsArray != null) {
                 for (i in 0 until itemsArray.length()) {
                     val obj = itemsArray.optJSONObject(i) ?: continue
-                    val videoId = obj.optString("id").trim()
+                    val videoId = obj.safeOptString("id").trim()
                     if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
                     val snippet = obj.optJSONObject("snippet") ?: continue
                     val contentDetails = obj.optJSONObject("contentDetails")
                     val statistics = obj.optJSONObject("statistics")
-                    val rawTitle = snippet.optString("title").trim()
-                    val channelTitle = snippet.optString("channelTitle").trim()
-                    val channelId = snippet.optString("channelId").trim()
-                    val publishedAt = snippet.optString("publishedAt").takeIf { it.isNotBlank() }
-                    val description = snippet.optString("description").trim()
-                    val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.optString("duration"))
-                    val viewCount = statistics?.optString("viewCount")?.toLongOrNull() ?: 0L
+                    val rawTitle = snippet.safeOptString("title").trim()
+                    val channelTitle = snippet.safeOptString("channelTitle").trim()
+                    val channelId = snippet.safeOptString("channelId").trim()
+                    val publishedAt = snippet.safeOptString("publishedAt").takeIf { it.isNotBlank() }
+                    val description = snippet.safeOptString("description").trim()
+                    val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.safeOptString("duration"))
+                    val viewCount = statistics?.safeOptString("viewCount")?.toLongOrNull() ?: 0L
                     val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
                     items.add(
                         YouTubeVideoItem(
@@ -266,13 +266,13 @@ class YouTubeApiService(
             val map = LinkedHashMap<String, VideoMetadataEnrichment>()
             for (i in 0 until itemsArray.length()) {
                 val obj = itemsArray.optJSONObject(i) ?: continue
-                val videoId = obj.optString("id").trim()
+                val videoId = obj.safeOptString("id").trim()
                 if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
                 val contentDetails = obj.optJSONObject("contentDetails")
                 val statistics = obj.optJSONObject("statistics")
                 val snippet = obj.optJSONObject("snippet")
-                val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.optString("duration"))
-                val viewCount = statistics?.optString("viewCount")?.toLongOrNull() ?: 0L
+                val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.safeOptString("duration"))
+                val viewCount = statistics?.safeOptString("viewCount")?.toLongOrNull() ?: 0L
                 val thumb = extractBestThumbnail(snippet?.optJSONObject("thumbnails"), videoId)
                 map[videoId] = VideoMetadataEnrichment(
                     durationMs = durationMs,
@@ -289,22 +289,55 @@ class YouTubeApiService(
             runCatching {
                 val root = JSONObject(rawBody)
                 val errorObj = root.optJSONObject("error")
-                apiMessage = errorObj?.optString("message")?.takeIf { it.isNotBlank() }
+                apiMessage = errorObj?.safeOptString("message")?.takeIf { it.isNotBlank() }
                 val errorsArr = errorObj?.optJSONArray("errors")
                 if (errorsArr != null && errorsArr.length() > 0) {
-                    reason = errorsArr.optJSONObject(0)?.optString("reason")?.takeIf { it.isNotBlank() }
+                    reason = errorsArr.optJSONObject(0)?.safeOptString("reason")?.takeIf { it.isNotBlank() }
+                }
+                if (reason.isNullOrBlank()) {
+                    val detailsArr = errorObj?.optJSONArray("details")
+                    if (detailsArr != null) {
+                        for (i in 0 until detailsArr.length()) {
+                            val detailReason = detailsArr.optJSONObject(i)?.safeOptString("reason")
+                            if (!detailReason.isNullOrBlank()) {
+                                reason = detailReason
+                                break
+                            }
+                        }
+                    }
                 }
             }
             val cleanMessage = apiMessage?.let { YouTubeUrlBuilder.decodeHtmlEntities(it) }
-            val normalizedReason = reason?.lowercase().orEmpty()
+            val normalizedReason = reason?.trim()?.lowercase().orEmpty()
 
-            if (normalizedReason in setOf("quotaexceeded", "dailylimitexceeded", "dailylimitexceededunreg", "ratelimitexceeded")) {
+            if (normalizedReason in setOf(
+                    "quotaexceeded",
+                    "quota_exceeded",
+                    "dailylimitexceeded",
+                    "dailylimitexceededunreg",
+                    "ratelimitexceeded",
+                    "rate_limit_exceeded"
+                )
+            ) {
                 return YouTubeException.QuotaExceeded()
             }
-            if (normalizedReason in setOf("keyinvalid", "badrequestkeyinvalid", "iprefererblocked", "androidclientnotfound")) {
+            if (normalizedReason in setOf(
+                    "keyinvalid",
+                    "api_key_invalid",
+                    "badrequestkeyinvalid",
+                    "iprefererblocked",
+                    "androidclientnotfound"
+                )
+            ) {
                 return YouTubeException.InvalidApiKey()
             }
-            if (normalizedReason in setOf("accessnotconfigured", "servicedisabled")) {
+            if (normalizedReason in setOf(
+                    "accessnotconfigured",
+                    "access_not_configured",
+                    "servicedisabled",
+                    "service_disabled"
+                )
+            ) {
                 return YouTubeException.AccessNotConfigured()
             }
 
@@ -330,13 +363,18 @@ class YouTubeApiService(
         private fun extractBestThumbnail(thumbs: JSONObject?, videoId: String): String {
             if (thumbs != null) {
                 for (key in listOf("maxres", "standard", "high", "medium", "default")) {
-                    val url = thumbs.optJSONObject(key)?.optString("url")?.trim()
+                    val url = thumbs.optJSONObject(key)?.safeOptString("url")?.trim()
                     if (!url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)) {
                         return url
                     }
                 }
             }
             return YouTubeUrlBuilder.fallbackThumbnailUrl(videoId)
+        }
+
+        private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
+            if (isNull(key)) return fallback
+            return optString(key, fallback) ?: fallback
         }
     }
 }

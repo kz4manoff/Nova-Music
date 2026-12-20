@@ -355,8 +355,8 @@ class JamendoDiscoverProvider(
         ): DiscoverPageResult<DiscoverTrack> {
             val root = JSONObject(rawJson)
             val headers = root.optJSONObject("headers")
-            if (headers != null && headers.optString("status") == "failed") {
-                val errorMsg = headers.optString("error_message").ifBlank { "Jamendo API request failed." }
+            if (headers != null && headers.safeOptString("status") == "failed") {
+                val errorMsg = headers.safeOptString("error_message").ifBlank { "Jamendo API request failed." }
                 val code = headers.optInt("code", 400)
                 throw DiscoverException.ApiError(httpCode = code, message = errorMsg)
             }
@@ -376,44 +376,46 @@ class JamendoDiscoverProvider(
         }
 
         private fun parseTrackObject(obj: JSONObject): DiscoverTrack? {
-            val id = obj.optString("id").trim()
-            val streamUrl = obj.optString("audio").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+            val id = obj.safeOptString("id").trim()
+            val streamUrl = obj.safeOptString("audio").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
             if (id.isEmpty() || streamUrl == null) return null
 
             val downloadAllowed = obj.optBoolean("audiodownload_allowed", false)
             val downloadUrl = if (downloadAllowed) {
-                obj.optString("audiodownload").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+                obj.safeOptString("audiodownload").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
             } else {
                 null
             }
             val musicInfo = obj.optJSONObject("musicinfo")
             val genres = musicInfo?.optJSONObject("tags")?.optJSONArray("genres")
-            val primaryGenre = if (genres != null && genres.length() > 0) {
-                genres.optString(0).replaceFirstChar { it.uppercase() }
+            val primaryGenre = if (genres != null && genres.length() > 0 && !genres.isNull(0)) {
+                (genres.optString(0, "") ?: "").trim()
+                    .replaceFirstChar { it.uppercase() }
+                    .ifBlank { "Music" }
             } else {
                 "Music"
             }
-            val licenseUrl = obj.optString("license_ccurl").trim().takeIf { it.isNotEmpty() }
+            val licenseUrl = obj.safeOptString("license_ccurl").trim().takeIf { it.isNotEmpty() }
             val licenseLabel = deriveCcLabel(licenseUrl)
 
             return DiscoverTrack(
                 externalId = id,
                 providerId = PROVIDER_ID,
-                title = obj.optString("name").trim().ifBlank { "Untitled Track" },
-                artist = obj.optString("artist_name").trim().ifBlank { "Unknown Artist" },
-                artistId = obj.optString("artist_id").trim(),
-                album = obj.optString("album_name").trim().ifBlank { "Single" },
-                albumId = obj.optString("album_id").trim(),
+                title = obj.safeOptString("name").trim().ifBlank { "Untitled Track" },
+                artist = obj.safeOptString("artist_name").trim().ifBlank { "Unknown Artist" },
+                artistId = obj.safeOptString("artist_id").trim(),
+                album = obj.safeOptString("album_name").trim().ifBlank { "Single" },
+                albumId = obj.safeOptString("album_id").trim(),
                 durationMs = obj.optLong("duration", 0L).coerceAtLeast(0L) * 1000L,
                 genre = primaryGenre,
-                artworkUrl = obj.optString("album_image").ifBlank { obj.optString("image") }
+                artworkUrl = obj.safeOptString("album_image").ifBlank { obj.safeOptString("image") }
                     .trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) },
                 streamUrl = streamUrl,
                 downloadUrl = downloadUrl,
                 isDownloadAllowed = downloadAllowed && downloadUrl != null,
                 licenseLabel = licenseLabel,
                 licenseUrl = licenseUrl,
-                releaseDate = obj.optString("releasedate").trim().takeIf { it.isNotEmpty() },
+                releaseDate = obj.safeOptString("releasedate").trim().takeIf { it.isNotEmpty() },
                 mimeType = "audio/mpeg",
                 fileExtension = "mp3"
             )
@@ -444,15 +446,15 @@ class JamendoDiscoverProvider(
             val items = ArrayList<DiscoverPlaylist>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
+                val id = obj.safeOptString("id").trim()
                 if (id.isEmpty()) continue
                 items.add(
                     DiscoverPlaylist(
                         externalId = id,
                         providerId = PROVIDER_ID,
-                        title = obj.optString("name").trim().ifBlank { "Playlist" },
-                        ownerName = obj.optString("user_name").trim().ifBlank { "Jamendo Curator" },
-                        artworkUrl = obj.optString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) },
+                        title = obj.safeOptString("name").trim().ifBlank { "Playlist" },
+                        ownerName = obj.safeOptString("user_name").trim().ifBlank { "Jamendo Curator" },
+                        artworkUrl = obj.safeOptString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) },
                         trackCount = obj.optInt("tracks_count", 0)
                     )
                 )
@@ -470,12 +472,12 @@ class JamendoDiscoverProvider(
             val arr = root.optJSONArray("results") ?: return fallback
             val obj = arr.optJSONObject(0) ?: return fallback
             val musicInfo = obj.optJSONObject("musicinfo")
-            val bioRaw = musicInfo?.optJSONObject("description")?.optString("en")
+            val bioRaw = musicInfo?.optJSONObject("description")?.safeOptString("en")
                 ?.replace(Regex("<[^>]*>"), " ")
                 ?.replace(Regex("\\s+"), " ")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
-            val image = obj.optString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+            val image = obj.safeOptString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
             return fallback.copy(
                 artworkUrl = image ?: fallback.artworkUrl,
                 bio = bioRaw ?: fallback.bio
@@ -492,17 +494,17 @@ class JamendoDiscoverProvider(
             val items = ArrayList<DiscoverAlbum>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
+                val id = obj.safeOptString("id").trim()
                 if (id.isEmpty()) continue
                 items.add(
                     DiscoverAlbum(
                         externalId = id,
                         providerId = PROVIDER_ID,
-                        title = obj.optString("name").trim().ifBlank { "Album" },
-                        artist = obj.optString("artist_name").trim().ifBlank { "Unknown Artist" },
-                        artistId = obj.optString("artist_id").trim(),
-                        artworkUrl = obj.optString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) },
-                        releaseDate = obj.optString("releasedate").trim().takeIf { it.isNotEmpty() },
+                        title = obj.safeOptString("name").trim().ifBlank { "Album" },
+                        artist = obj.safeOptString("artist_name").trim().ifBlank { "Unknown Artist" },
+                        artistId = obj.safeOptString("artist_id").trim(),
+                        artworkUrl = obj.safeOptString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) },
+                        releaseDate = obj.safeOptString("releasedate").trim().takeIf { it.isNotEmpty() },
                         trackCount = obj.optInt("tracks_count", 0),
                         genre = "Music"
                     )
@@ -526,15 +528,15 @@ class JamendoDiscoverProvider(
             val items = ArrayList<DiscoverArtist>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
+                val id = obj.safeOptString("id").trim()
                 if (id.isEmpty()) continue
                 items.add(
                     DiscoverArtist(
                         externalId = id,
                         providerId = PROVIDER_ID,
-                        name = obj.optString("name").trim().ifBlank { "Artist" },
-                        handle = obj.optString("shorturl").trim().takeIf { it.isNotEmpty() },
-                        artworkUrl = obj.optString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+                        name = obj.safeOptString("name").trim().ifBlank { "Artist" },
+                        handle = obj.safeOptString("shorturl").trim().takeIf { it.isNotEmpty() },
+                        artworkUrl = obj.safeOptString("image").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
                     )
                 )
             }
@@ -558,6 +560,11 @@ class JamendoDiscoverProvider(
                 lower.contains("/licenses/by") -> "CC BY"
                 else -> "Creative Commons"
             }
+        }
+
+        private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
+            if (isNull(key)) return fallback
+            return optString(key, fallback) ?: fallback
         }
     }
 }

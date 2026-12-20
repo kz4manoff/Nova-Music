@@ -19,9 +19,11 @@ junit = "4.13.2"
 workRuntimeKtx = "2.10.0"
 googleServices = "4.4.2"
 firebaseBom = "33.6.0"
+orgJson = "20240303"
 
 [libraries]
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }

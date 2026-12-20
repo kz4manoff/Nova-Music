@@ -350,7 +350,7 @@ class AudiusDiscoverProvider(
                 if (obj.optBoolean("is_stream_gated", false) || obj.optBoolean("is_unlisted", false)) {
                     continue
                 }
-                val trackId = obj.optString("id").trim()
+                val trackId = obj.safeOptString("id").trim()
                 if (trackId.isEmpty()) continue
                 val encodedId = URLEncoder.encode(trackId, "UTF-8")
 
@@ -370,20 +370,20 @@ class AudiusDiscoverProvider(
                     DiscoverTrack(
                         externalId = trackId,
                         providerId = PROVIDER_ID,
-                        title = obj.optString("title").trim().ifBlank { "Untitled Track" },
-                        artist = user?.optString("name")?.trim().orEmpty().ifBlank { "Unknown Artist" },
-                        artistId = user?.optString("id")?.trim().orEmpty(),
-                        album = obj.optString("genre").trim().ifBlank { "Single" },
+                        title = obj.safeOptString("title").trim().ifBlank { "Untitled Track" },
+                        artist = user?.safeOptString("name")?.trim().orEmpty().ifBlank { "Unknown Artist" },
+                        artistId = user?.safeOptString("id")?.trim().orEmpty(),
+                        album = obj.safeOptString("genre").trim().ifBlank { "Single" },
                         albumId = "",
                         durationMs = obj.optLong("duration", 0L).coerceAtLeast(0L) * 1000L,
-                        genre = obj.optString("genre").trim().ifBlank { "Music" },
+                        genre = obj.safeOptString("genre").trim().ifBlank { "Music" },
                         artworkUrl = artworkUrl,
                         streamUrl = streamUrl,
                         downloadUrl = downloadUrl,
                         isDownloadAllowed = isDownloadable,
                         licenseLabel = "Audius Open License",
                         licenseUrl = null,
-                        releaseDate = obj.optString("release_date").trim().takeIf { it.isNotEmpty() },
+                        releaseDate = obj.safeOptString("release_date").trim().takeIf { it.isNotEmpty() },
                         playCount = obj.optLong("play_count", 0L).coerceAtLeast(0L),
                         mimeType = "audio/mpeg",
                         fileExtension = "mp3"
@@ -413,7 +413,7 @@ class AudiusDiscoverProvider(
                 val obj = arr.optJSONObject(i) ?: continue
                 val isAlbum = obj.optBoolean("is_album", false)
                 if (onlyAlbums && !isAlbum) continue
-                val id = obj.optString("id").trim()
+                val id = obj.safeOptString("id").trim()
                 if (id.isEmpty()) continue
                 val user = obj.optJSONObject("user")
                 val artworkUrl = extractBestArtwork(obj.optJSONObject("artwork"))
@@ -425,13 +425,13 @@ class AudiusDiscoverProvider(
                     DiscoverAlbum(
                         externalId = id,
                         providerId = PROVIDER_ID,
-                        title = obj.optString("playlist_name").trim().ifBlank {
+                        title = obj.safeOptString("playlist_name").trim().ifBlank {
                             if (isAlbum) "Album" else "Playlist"
                         },
-                        artist = user?.optString("name")?.trim().orEmpty().ifBlank { "Audius Curator" },
-                        artistId = user?.optString("id")?.trim().orEmpty(),
+                        artist = user?.safeOptString("name")?.trim().orEmpty().ifBlank { "Audius Curator" },
+                        artistId = user?.safeOptString("id")?.trim().orEmpty(),
                         artworkUrl = artworkUrl,
-                        releaseDate = obj.optString("release_date").trim().takeIf { it.isNotEmpty() },
+                        releaseDate = obj.safeOptString("release_date").trim().takeIf { it.isNotEmpty() },
                         trackCount = obj.optInt("track_count", embedded.size),
                         genre = if (isAlbum) "Album" else "Playlist",
                         embeddedTracks = embedded
@@ -459,7 +459,7 @@ class AudiusDiscoverProvider(
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optBoolean("is_album", false)) continue
-                val id = obj.optString("id").trim()
+                val id = obj.safeOptString("id").trim()
                 if (id.isEmpty()) continue
                 val user = obj.optJSONObject("user")
                 val artworkUrl = extractBestArtwork(obj.optJSONObject("artwork"))
@@ -471,11 +471,11 @@ class AudiusDiscoverProvider(
                     DiscoverPlaylist(
                         externalId = id,
                         providerId = PROVIDER_ID,
-                        title = obj.optString("playlist_name").trim().ifBlank { "Playlist" },
-                        ownerName = user?.optString("name")?.trim().orEmpty().ifBlank { "Audius Curator" },
+                        title = obj.safeOptString("playlist_name").trim().ifBlank { "Playlist" },
+                        ownerName = user?.safeOptString("name")?.trim().orEmpty().ifBlank { "Audius Curator" },
                         artworkUrl = artworkUrl,
                         trackCount = obj.optInt("track_count", embedded.size),
-                        description = obj.optString("description").trim().takeIf { it.isNotEmpty() },
+                        description = obj.safeOptString("description").trim().takeIf { it.isNotEmpty() },
                         embeddedTracks = embedded
                     )
                 )
@@ -515,18 +515,18 @@ class AudiusDiscoverProvider(
         }
 
         private fun parseArtistObject(obj: JSONObject): DiscoverArtist? {
-            val id = obj.optString("id").trim()
+            val id = obj.safeOptString("id").trim()
             if (id.isEmpty()) return null
             return DiscoverArtist(
                 externalId = id,
                 providerId = PROVIDER_ID,
-                name = obj.optString("name").trim().ifBlank { "Artist" },
-                handle = obj.optString("handle").trim().takeIf { it.isNotEmpty() }?.let { "@$it" },
+                name = obj.safeOptString("name").trim().ifBlank { "Artist" },
+                handle = obj.safeOptString("handle").trim().takeIf { it.isNotEmpty() }?.let { "@$it" },
                 artworkUrl = extractBestArtwork(obj.optJSONObject("profile_picture")),
                 followerCount = obj.optLong("follower_count", 0L).coerceAtLeast(0L),
                 trackCount = obj.optInt("track_count", 0).coerceAtLeast(0),
-                bio = obj.optString("bio").trim().takeIf { it.isNotEmpty() },
-                location = obj.optString("location").trim().takeIf { it.isNotEmpty() },
+                bio = obj.safeOptString("bio").trim().takeIf { it.isNotEmpty() },
+                location = obj.safeOptString("location").trim().takeIf { it.isNotEmpty() },
                 isVerified = obj.optBoolean("is_verified", false)
             )
         }
@@ -534,11 +534,16 @@ class AudiusDiscoverProvider(
         private fun extractBestArtwork(artworkObj: JSONObject?): String? {
             if (artworkObj == null) return null
             val candidates = listOf(
-                artworkObj.optString("1000x1000"),
-                artworkObj.optString("480x480"),
-                artworkObj.optString("150x150")
+                artworkObj.safeOptString("1000x1000"),
+                artworkObj.safeOptString("480x480"),
+                artworkObj.safeOptString("150x150")
             )
             return candidates.map { it.trim() }.firstOrNull { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+        }
+
+        private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
+            if (isNull(key)) return fallback
+            return optString(key, fallback) ?: fallback
         }
     }
 }
