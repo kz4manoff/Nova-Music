@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -983,14 +984,33 @@ private fun AppleMusicPlayerControlsBlock(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         val qualityBadge = buildString {
+                            if (current.isOnline && current.isDownloaded) {
+                                append("OFFLINE")
+                            } else if (current.isOnline) {
+                                append("STREAM")
+                            }
                             val ext = current.fileExtension
-                            if (ext.isNotBlank()) append(ext)
-                            audioInfo?.sampleRateHz?.let { sr ->
+                            if (ext.isNotBlank() && !current.isOnline) {
                                 if (isNotEmpty()) append(" • ")
-                                append(FormatUtils.formatSampleRate(sr))
+                                append(ext)
+                            }
+                            current.licenseLabel?.takeIf { current.isOnline && it.isNotBlank() }?.let { lic ->
+                                if (isNotEmpty()) append(" • ")
+                                append(lic)
+                            }
+                            audioInfo?.sampleRateHz?.let { sr ->
+                                if (isNotEmpty() && !current.isOnline) append(" • ")
+                                if (!current.isOnline) append(FormatUtils.formatSampleRate(sr))
                             }
                         }
-                        if (qualityBadge.isNotBlank()) {
+                        if (playerState.isBuffering) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.6.dp,
+                                color = palette.glow
+                            )
+                        } else if (qualityBadge.isNotBlank()) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = qualityBadge,

@@ -27,6 +27,8 @@ import com.novamusic.player.data.model.OutputSwitchOutcome
 import com.novamusic.player.data.model.PlayerAnimationStyle
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.RescanInterval
+import com.novamusic.player.data.model.SmartSilenceScope
+import com.novamusic.player.data.model.SmartSilenceSensitivity
 import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.model.ThemeMode
@@ -207,8 +209,28 @@ class SettingsViewModel(
         viewModelScope.launch { preferences.setGaplessPlayback(enabled) }
     }
 
+    fun setSmoothTransitionsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSmoothTransitionsEnabled(enabled) }
+    }
+
     fun setCrossfadeSeconds(seconds: Int) {
         viewModelScope.launch { preferences.setCrossfadeSeconds(seconds) }
+    }
+
+    fun setSmartSilenceEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSmartSilenceEnabled(enabled) }
+    }
+
+    fun setSmartSilenceSensitivity(sensitivity: SmartSilenceSensitivity) {
+        viewModelScope.launch { preferences.setSmartSilenceSensitivity(sensitivity) }
+    }
+
+    fun setSmartSilenceMinDurationMs(durationMs: Int) {
+        viewModelScope.launch { preferences.setSmartSilenceMinDurationMs(durationMs) }
+    }
+
+    fun setSmartSilenceScope(scope: SmartSilenceScope) {
+        viewModelScope.launch { preferences.setSmartSilenceScope(scope) }
     }
 
     fun setReplayGainEnabled(enabled: Boolean) {

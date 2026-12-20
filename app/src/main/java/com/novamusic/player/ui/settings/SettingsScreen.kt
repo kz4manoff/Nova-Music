@@ -230,8 +230,14 @@ fun SettingsScreen(
                     NovaSettingsCategoryRow(
                         icon = Icons.Rounded.PlayArrow,
                         title = "Playback",
-                        description = "Gapless playback, crossfade, ReplayGain, resume & audio focus",
-                        statusBadge = if (settings.crossfadeSeconds > 0) "${settings.crossfadeSeconds}s" else settings.audioQuality.label.substringBefore(' '),
+                        description = "Smooth transitions, smart silence removal, gapless, ReplayGain & focus",
+                        statusBadge = when {
+                            settings.smoothTransitionsEnabled && settings.smartSilenceEnabled -> "${settings.crossfadeSeconds}s • Smart"
+                            settings.smoothTransitionsEnabled -> "${settings.crossfadeSeconds}s Fade"
+                            settings.smartSilenceEnabled -> "Smart Trim"
+                            else -> settings.audioQuality.label.substringBefore(' ')
+                        },
+                        highlightIcon = settings.smoothTransitionsEnabled || settings.smartSilenceEnabled,
                         onClick = onOpenPlayback
                     )
                     NovaSettingsDivider()

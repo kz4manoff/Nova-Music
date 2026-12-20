@@ -21,9 +21,13 @@ import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.data.model.PlayerAnimationStyle
 import com.novamusic.player.data.model.RepeatModeOption
 import com.novamusic.player.data.model.RescanInterval
+import com.novamusic.player.data.model.SmartSilenceScope
+import com.novamusic.player.data.model.SmartSilenceSensitivity
 import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.model.ThemeMode
+import com.novamusic.player.audio.SmartSilenceConfig
+import com.novamusic.player.audio.TrackTransitionEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -47,7 +51,12 @@ data class AppSettings(
     // Playback
     val audioQuality: AudioQualityMode = AudioQualityMode.HIGH_RES,
     val gaplessPlayback: Boolean = true,
-    val crossfadeSeconds: Int = 0,
+    val smoothTransitionsEnabled: Boolean = false,
+    val crossfadeSeconds: Int = TrackTransitionEngine.DEFAULT_CROSSFADE_SECONDS,
+    val smartSilenceEnabled: Boolean = false,
+    val smartSilenceSensitivity: SmartSilenceSensitivity = SmartSilenceSensitivity.MEDIUM,
+    val smartSilenceMinDurationMs: Int = SmartSilenceConfig.DEFAULT_MIN_SILENCE_MS,
+    val smartSilenceScope: SmartSilenceScope = SmartSilenceScope.ALL_TRACKS,
     val replayGainEnabled: Boolean = false,
     val resumePlaybackOnStart: Boolean = true,
     val autoplayEnabled: Boolean = true,
@@ -130,7 +139,12 @@ class PreferencesRepository(private val context: Context) {
 
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
+        val SMOOTH_TRANSITIONS_ENABLED = booleanPreferencesKey("smooth_transitions_enabled")
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+        val SMART_SILENCE_ENABLED = booleanPreferencesKey("smart_silence_enabled")
+        val SMART_SILENCE_SENSITIVITY = stringPreferencesKey("smart_silence_sensitivity")
+        val SMART_SILENCE_MIN_DURATION_MS = intPreferencesKey("smart_silence_min_duration_ms")
+        val SMART_SILENCE_SCOPE = stringPreferencesKey("smart_silence_scope")
         val REPLAY_GAIN = booleanPreferencesKey("replay_gain")
         val RESUME_PLAYBACK = booleanPreferencesKey("resume_playback")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
@@ -214,7 +228,18 @@ class PreferencesRepository(private val context: Context) {
                 runCatching { AudioQualityMode.valueOf(it) }.getOrNull()
             } ?: AudioQualityMode.HIGH_RES,
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
-            crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 10),
+            smoothTransitionsEnabled = prefs[Keys.SMOOTH_TRANSITIONS_ENABLED]
+                ?: ((prefs[Keys.CROSSFADE_SECONDS] ?: 0) > 0),
+            crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).let { saved ->
+                if (saved > 0) TrackTransitionEngine.snapCrossfadeSeconds(saved)
+                else TrackTransitionEngine.DEFAULT_CROSSFADE_SECONDS
+            },
+            smartSilenceEnabled = prefs[Keys.SMART_SILENCE_ENABLED] ?: false,
+            smartSilenceSensitivity = SmartSilenceSensitivity.fromStorageKey(prefs[Keys.SMART_SILENCE_SENSITIVITY]),
+            smartSilenceMinDurationMs = (prefs[Keys.SMART_SILENCE_MIN_DURATION_MS]
+                ?: SmartSilenceConfig.DEFAULT_MIN_SILENCE_MS)
+                .coerceIn(SmartSilenceConfig.MIN_ALLOWED_SILENCE_MS, SmartSilenceConfig.MAX_ALLOWED_SILENCE_MS),
+            smartSilenceScope = SmartSilenceScope.fromStorageKey(prefs[Keys.SMART_SILENCE_SCOPE]),
             replayGainEnabled = prefs[Keys.REPLAY_GAIN] ?: false,
             resumePlaybackOnStart = prefs[Keys.RESUME_PLAYBACK] ?: true,
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
@@ -365,8 +390,48 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.GAPLESS_PLAYBACK] = enabled }
     }
 
+    suspend fun setSmoothTransitionsEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SMOOTH_TRANSITIONS_ENABLED] = enabled
+            if (enabled) {
+                val current = prefs[Keys.CROSSFADE_SECONDS] ?: 0
+                if (current <= 0) {
+                    prefs[Keys.CROSSFADE_SECONDS] = TrackTransitionEngine.DEFAULT_CROSSFADE_SECONDS
+                }
+            }
+        }
+    }
+
     suspend fun setCrossfadeSeconds(seconds: Int) {
-        context.dataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 10) }
+        context.dataStore.edit { prefs ->
+            if (seconds <= 0) {
+                prefs[Keys.SMOOTH_TRANSITIONS_ENABLED] = false
+            } else {
+                prefs[Keys.SMOOTH_TRANSITIONS_ENABLED] = true
+                prefs[Keys.CROSSFADE_SECONDS] = TrackTransitionEngine.snapCrossfadeSeconds(seconds)
+            }
+        }
+    }
+
+    suspend fun setSmartSilenceEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SMART_SILENCE_ENABLED] = enabled }
+    }
+
+    suspend fun setSmartSilenceSensitivity(sensitivity: SmartSilenceSensitivity) {
+        context.dataStore.edit { it[Keys.SMART_SILENCE_SENSITIVITY] = sensitivity.name }
+    }
+
+    suspend fun setSmartSilenceMinDurationMs(durationMs: Int) {
+        context.dataStore.edit {
+            it[Keys.SMART_SILENCE_MIN_DURATION_MS] = durationMs.coerceIn(
+                SmartSilenceConfig.MIN_ALLOWED_SILENCE_MS,
+                SmartSilenceConfig.MAX_ALLOWED_SILENCE_MS
+            )
+        }
+    }
+
+    suspend fun setSmartSilenceScope(scope: SmartSilenceScope) {
+        context.dataStore.edit { it[Keys.SMART_SILENCE_SCOPE] = scope.name }
     }
 
     suspend fun setReplayGainEnabled(enabled: Boolean) {

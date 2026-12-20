@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.novamusic.player.database.dao.DiscoverDao
 import com.novamusic.player.database.dao.EqualizerPresetDao
 import com.novamusic.player.database.dao.FavoriteDao
 import com.novamusic.player.database.dao.FolderDao
@@ -14,6 +15,8 @@ import com.novamusic.player.database.dao.ListeningDao
 import com.novamusic.player.database.dao.LyricsDao
 import com.novamusic.player.database.dao.PlaylistDao
 import com.novamusic.player.database.entities.CustomPresetEntity
+import com.novamusic.player.database.entities.DiscoverDownloadEntity
+import com.novamusic.player.database.entities.DiscoverTrackCacheEntity
 import com.novamusic.player.database.entities.FavoriteFolderEntity
 import com.novamusic.player.database.entities.FavoriteSongEntity
 import com.novamusic.player.database.entities.ListeningEventEntity
@@ -31,9 +34,11 @@ import com.novamusic.player.database.entities.TrackLyricsEntity
         FavoriteFolderEntity::class,
         CustomPresetEntity::class,
         TrackLyricsEntity::class,
-        ListeningEventEntity::class
+        ListeningEventEntity::class,
+        DiscoverDownloadEntity::class,
+        DiscoverTrackCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class NovaDatabase : RoomDatabase() {
@@ -44,6 +49,7 @@ abstract class NovaDatabase : RoomDatabase() {
     abstract fun equalizerPresetDao(): EqualizerPresetDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun listeningDao(): ListeningDao
+    abstract fun discoverDao(): DiscoverDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -87,6 +93,65 @@ abstract class NovaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `discover_downloads` (
+                        `songId` INTEGER NOT NULL,
+                        `externalId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `artworkUrl` TEXT,
+                        `streamUrl` TEXT,
+                        `downloadUrl` TEXT,
+                        `licenseLabel` TEXT,
+                        `licenseUrl` TEXT,
+                        `localFilePath` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `downloadedAtMs` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `errorMessage` TEXT,
+                        PRIMARY KEY(`songId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `discover_track_cache` (
+                        `songId` INTEGER NOT NULL,
+                        `externalId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `artistId` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `albumId` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `artworkUrl` TEXT,
+                        `streamUrl` TEXT,
+                        `downloadUrl` TEXT,
+                        `isDownloadAllowed` INTEGER NOT NULL,
+                        `licenseLabel` TEXT,
+                        `licenseUrl` TEXT,
+                        `releaseDate` TEXT,
+                        `playCount` INTEGER NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `fileExtension` TEXT NOT NULL,
+                        `cachedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`songId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: NovaDatabase? = null
 
@@ -97,7 +162,7 @@ abstract class NovaDatabase : RoomDatabase() {
                     NovaDatabase::class.java,
                     "nova_music.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

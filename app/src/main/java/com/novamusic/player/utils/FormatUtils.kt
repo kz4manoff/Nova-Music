@@ -68,4 +68,13 @@ object FormatUtils {
             String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
         }
     }
+
+    fun formatCompactCount(count: Long): String {
+        val safe = count.coerceAtLeast(0L)
+        return when {
+            safe >= 1_000_000L -> String.format(Locale.US, "%.1fM", safe / 1_000_000.0).replace(".0M", "M")
+            safe >= 1_000L -> String.format(Locale.US, "%.1fK", safe / 1_000.0).replace(".0K", "K")
+            else -> safe.toString()
+        }
+    }
 }

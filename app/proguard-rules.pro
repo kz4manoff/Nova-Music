@@ -50,3 +50,10 @@
 -keep class com.novamusic.player.push.** { *; }
 -keep class com.google.firebase.messaging.** { *; }
 -dontwarn com.google.firebase.**
+
+# YouTube IFrame Player JavascriptInterface bridge
+-keepclassmembers class com.novamusic.player.ui.youtube.NovaYouTubeBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.novamusic.player.data.youtube.** { *; }
+

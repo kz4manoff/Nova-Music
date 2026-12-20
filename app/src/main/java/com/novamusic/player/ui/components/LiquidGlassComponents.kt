@@ -79,6 +79,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -1812,7 +1813,7 @@ fun LiquidGlassMiniPlayer(
                                         shadowElevation = 8.dp
                                     )
                                     androidx.compose.animation.AnimatedVisibility(
-                                        visible = playerState.isPlaying,
+                                        visible = playerState.isBuffering || playerState.isPlaying,
                                         enter = fadeIn(tween(180)),
                                         exit = fadeOut(tween(160))
                                     ) {
@@ -1823,7 +1824,15 @@ fun LiquidGlassMiniPlayer(
                                                 .background(Color.Black.copy(alpha = 0.36f)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            AnimatedEqualizerBars(isPlaying = true, color = Color.White)
+                                            if (playerState.isBuffering) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = Color.White
+                                                )
+                                            } else {
+                                                AnimatedEqualizerBars(isPlaying = true, color = Color.White)
+                                            }
                                         }
                                     }
                                 }
@@ -1860,8 +1869,14 @@ fun LiquidGlassMiniPlayer(
                                         maxLines = 1,
                                         modifier = Modifier.basicMarquee()
                                     )
+                                    val sourcePrefix = when {
+                                        playerState.isBuffering -> "Buffering • "
+                                        targetSong.isOnline && targetSong.isDownloaded -> "Offline • "
+                                        targetSong.isOnline -> "Online • "
+                                        else -> ""
+                                    }
                                     Text(
-                                        text = "${targetSong.artist} • ${FormatUtils.formatDuration(playerState.positionMs)}",
+                                        text = "$sourcePrefix${targetSong.artist} • ${FormatUtils.formatDuration(playerState.positionMs)}",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                                         color = secondaryInk,
                                         maxLines = 1,

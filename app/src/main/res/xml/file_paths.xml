@@ -9,4 +9,7 @@
     <cache-path
         name="nova_wrapped_cache"
         path="wrapped/" />
+    <files-path
+        name="nova_discover_downloads"
+        path="discover_downloads/" />
 </paths>

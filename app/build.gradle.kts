@@ -14,6 +14,13 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val localPropertiesFile = rootProject.file("local.properties")
+val localProperties = Properties().apply {
+    if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 val releaseStorePath = keystoreProperties.getProperty("storeFile")
     ?: System.getenv("NOVA_KEYSTORE_PATH")
 val releaseStorePassword = keystoreProperties.getProperty("storePassword")
@@ -31,11 +38,11 @@ val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
 
 val resolvedVersionCode = (findProperty("NOVA_VERSION_CODE") as String?)?.toIntOrNull()
     ?: System.getenv("NOVA_VERSION_CODE")?.toIntOrNull()
-    ?: 30
+    ?: 31
 
 val resolvedVersionName = (findProperty("NOVA_VERSION_NAME") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.3.0"
+    ?: "1.3.1"
 
 val resolvedUpdateConfigUrl = (findProperty("NOVA_UPDATE_CONFIG_URL") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_UPDATE_CONFIG_URL")?.takeIf { it.isNotBlank() }
@@ -48,6 +55,36 @@ val resolvedBroadcastRegisterUrl = System.getenv("NOVA_BROADCAST_REGISTER_URL")?
 val resolvedBroadcastClientKey = System.getenv("NOVA_BROADCAST_CLIENT_KEY")?.takeIf { it.isNotBlank() }?.trim()
     ?: (findProperty("NOVA_BROADCAST_CLIENT_KEY") as String?)?.takeIf { it.isNotBlank() }?.trim()
     ?: ""
+
+val resolvedDiscoverProvider = System.getenv("NOVA_DISCOVER_PROVIDER")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_DISCOVER_PROVIDER") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: "auto"
+
+val resolvedDiscoverBackendUrl = System.getenv("NOVA_DISCOVER_BACKEND_URL")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_DISCOVER_BACKEND_URL") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedJamendoClientId = System.getenv("NOVA_JAMENDO_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_JAMENDO_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedAudiusApiHost = System.getenv("NOVA_AUDIUS_API_HOST")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_AUDIUS_API_HOST") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: "https://api.audius.co"
+
+val resolvedAudiusApiKey = System.getenv("NOVA_AUDIUS_API_KEY")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_AUDIUS_API_KEY") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedYouTubeApiKey = System.getenv("YOUTUBE_API_KEY")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("YOUTUBE_API_KEY")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("YOUTUBE_API_KEY") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedYouTubeRegionCode = System.getenv("YOUTUBE_REGION_CODE")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("YOUTUBE_REGION_CODE")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("YOUTUBE_REGION_CODE") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: "MA"
 
 base {
     archivesName.set("NOVA-MUSIC-v$resolvedVersionName")
@@ -67,6 +104,13 @@ android {
         buildConfigField("String", "UPDATE_CONFIG_URL", "\"${resolvedUpdateConfigUrl.replace("\"", "\\\"")}\"")
         buildConfigField("String", "BROADCAST_REGISTER_URL", "\"${resolvedBroadcastRegisterUrl.replace("\"", "\\\"")}\"")
         buildConfigField("String", "BROADCAST_CLIENT_KEY", "\"${resolvedBroadcastClientKey.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "DISCOVER_PROVIDER", "\"${resolvedDiscoverProvider.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "DISCOVER_BACKEND_URL", "\"${resolvedDiscoverBackendUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "JAMENDO_CLIENT_ID", "\"${resolvedJamendoClientId.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "AUDIUS_API_HOST", "\"${resolvedAudiusApiHost.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "AUDIUS_API_KEY", "\"${resolvedAudiusApiKey.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "YOUTUBE_API_KEY", "\"${resolvedYouTubeApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "YOUTUBE_REGION_CODE", "\"${resolvedYouTubeRegionCode.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

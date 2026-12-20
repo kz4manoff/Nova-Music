@@ -22,7 +22,16 @@ data class Song(
     val dateAddedSec: Long,
     val trackNumber: Int,
     val year: Int,
-    val genre: String = "Unknown"
+    val genre: String = "Unknown",
+    val isOnline: Boolean = false,
+    val sourceProvider: String? = null,
+    val externalId: String? = null,
+    val isDownloadAllowed: Boolean = false,
+    val downloadUrl: String? = null,
+    val licenseLabel: String? = null,
+    val licenseUrl: String? = null,
+    val localCachePath: String? = null,
+    val isDownloaded: Boolean = false
 ) {
     val fileExtension: String
         get() = path.substringAfterLast('.', missingDelimiterValue = "")
@@ -156,6 +165,59 @@ enum class AudioFocusBehavior(val label: String, val description: String) {
     IGNORE_TRANSIENT("Keep Playing", "Continue playback uninterrupted over transient alerts")
 }
 
+enum class SmartSilenceSensitivity(
+    val label: String,
+    val description: String,
+    val enterRmsDb: Float,
+    val exitRmsDb: Float,
+    val enterPeakDb: Float,
+    val tailPaddingMs: Int,
+    val preRollSafetyMs: Int
+) {
+    LOW(
+        label = "Low",
+        description = "Ultra-conservative • Protects delicate quiet passages (-58 dBFS)",
+        enterRmsDb = -58f,
+        exitRmsDb = -52f,
+        enterPeakDb = -46f,
+        tailPaddingMs = 300,
+        preRollSafetyMs = 260
+    ),
+    MEDIUM(
+        label = "Medium",
+        description = "Balanced music-safe detection with hysteresis (-50 dBFS)",
+        enterRmsDb = -50f,
+        exitRmsDb = -44f,
+        enterPeakDb = -38f,
+        tailPaddingMs = 240,
+        preRollSafetyMs = 220
+    ),
+    HIGH(
+        label = "High",
+        description = "Faster skipping for long dead air & live intros (-44 dBFS)",
+        enterRmsDb = -44f,
+        exitRmsDb = -38f,
+        enterPeakDb = -32f,
+        tailPaddingMs = 180,
+        preRollSafetyMs = 180
+    );
+
+    companion object {
+        fun fromStorageKey(raw: String?): SmartSilenceSensitivity =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: MEDIUM
+    }
+}
+
+enum class SmartSilenceScope(val label: String, val description: String) {
+    ALL_TRACKS("All Tracks", "Keep active across all tracks and remember on launch"),
+    WHEN_ENABLED("When Enabled", "Active only for this listening session until restarted");
+
+    companion object {
+        fun fromStorageKey(raw: String?): SmartSilenceScope =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ALL_TRACKS
+    }
+}
+
 enum class RescanInterval(val label: String) {
     ON_START("On App Launch"),
     DAILY("Once Daily"),
@@ -273,6 +335,7 @@ data class PlayerUiState(
     val queue: List<Song> = emptyList(),
     val currentQueueIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackMode: PlaybackMode = PlaybackMode.NORMAL,

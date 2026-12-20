@@ -3,6 +3,7 @@ package com.novamusic.player.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.novamusic.player.AppContainer
+import com.novamusic.player.ui.discover.DiscoverViewModel
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
 import com.novamusic.player.ui.home.HomeViewModel
 import com.novamusic.player.ui.library.LibraryViewModel
@@ -10,6 +11,7 @@ import com.novamusic.player.ui.player.PlayerViewModel
 import com.novamusic.player.ui.playlists.PlaylistsViewModel
 import com.novamusic.player.ui.settings.SettingsViewModel
 import com.novamusic.player.ui.wrapped.WrappedViewModel
+import com.novamusic.player.ui.youtube.YouTubeViewModel
 
 class NovaViewModelFactory(
     private val container: AppContainer
@@ -37,6 +39,20 @@ class NovaViewModelFactory(
             }
             modelClass.isAssignableFrom(PlaylistsViewModel::class.java) -> {
                 PlaylistsViewModel(container.musicRepository, container.audioPlayerManager) as T
+            }
+            modelClass.isAssignableFrom(DiscoverViewModel::class.java) -> {
+                DiscoverViewModel(
+                    discoverRepository = container.discoverRepository,
+                    musicRepository = container.musicRepository,
+                    playerManager = container.audioPlayerManager
+                ) as T
+            }
+            modelClass.isAssignableFrom(YouTubeViewModel::class.java) -> {
+                YouTubeViewModel(
+                    youTubeRepository = container.youTubeRepository,
+                    musicRepository = container.musicRepository,
+                    playerManager = container.audioPlayerManager
+                ) as T
             }
             modelClass.isAssignableFrom(WrappedViewModel::class.java) -> {
                 WrappedViewModel(

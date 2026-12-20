@@ -49,6 +49,12 @@ class MusicRepository(
     private val _allSongs = MutableStateFlow<List<Song>>(emptyList())
     val allSongs: StateFlow<List<Song>> = _allSongs.asStateFlow()
 
+    private val _onlineSongs = MutableStateFlow<List<Song>>(emptyList())
+
+    fun setOnlineSongs(songs: List<Song>) {
+        _onlineSongs.value = songs
+    }
+
     private val _genres = MutableStateFlow<List<Genre>>(emptyList())
     val genres: StateFlow<List<Genre>> = _genres.asStateFlow()
 
@@ -99,8 +105,14 @@ class MusicRepository(
 
     val favoriteSongIds: Flow<Set<Long>> = favoriteDao.observeFavoriteSongIds().map { it.toSet() }
 
-    val favoriteSongs: Flow<List<Song>> = combine(_allSongs, favoriteDao.observeFavoriteSongIds()) { songs, ids ->
-        val byId = songs.associateBy { it.id }
+    val favoriteSongs: Flow<List<Song>> = combine(
+        _allSongs,
+        _onlineSongs,
+        favoriteDao.observeFavoriteSongIds()
+    ) { songs, online, ids ->
+        val byId = HashMap<Long, Song>(songs.size + online.size)
+        online.forEach { byId[it.id] = it }
+        songs.forEach { byId[it.id] = it }
         ids.mapNotNull { byId[it] }
     }
 
@@ -170,9 +182,12 @@ class MusicRepository(
     val playlistsWithSongs: Flow<List<PlaylistWithSongs>> = combine(
         playlistDao.observePlaylists(),
         playlistDao.observeAllPlaylistSongs(),
-        _allSongs
-    ) { playlists, refs, songs ->
-        val songMap = songs.associateBy { it.id }
+        _allSongs,
+        _onlineSongs
+    ) { playlists, refs, songs, online ->
+        val songMap = HashMap<Long, Song>(songs.size + online.size)
+        online.forEach { songMap[it.id] = it }
+        songs.forEach { songMap[it.id] = it }
         val refsByPlaylist = refs.groupBy { it.playlistId }
         playlists.map { playlist ->
             val orderedSongs = refsByPlaylist[playlist.id]

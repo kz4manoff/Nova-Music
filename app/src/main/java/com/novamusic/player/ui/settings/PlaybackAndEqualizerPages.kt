@@ -31,7 +31,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SurroundSound
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
@@ -54,8 +56,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.novamusic.player.audio.SmartSilenceConfig
+import com.novamusic.player.audio.TrackTransitionEngine
 import com.novamusic.player.data.model.AudioFocusBehavior
 import com.novamusic.player.data.model.AudioQualityMode
+import com.novamusic.player.data.model.SmartSilenceScope
+import com.novamusic.player.data.model.SmartSilenceSensitivity
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.SleepTimerDialog
 import com.novamusic.player.ui.components.audioOutputIcon
@@ -78,7 +84,7 @@ fun PlaybackSettingsPage(
 
     NovaSettingsSubpageScaffold(
         title = "Playback",
-        subtitle = "Transitions, ReplayGain, audio focus & queue continuity",
+        subtitle = "Smooth transitions, smart silence removal, ReplayGain & focus",
         onBack = onBack,
         bottomContentPadding = bottomContentPadding
     ) {
@@ -89,7 +95,11 @@ fun PlaybackSettingsPage(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                NovaSectionHeader(title = "Transitions & Loudness", icon = Icons.Rounded.GraphicEq)
+                NovaSectionHeader(
+                    title = "Transitions & Loudness",
+                    icon = Icons.Rounded.GraphicEq,
+                    trailingBadge = if (settings.smoothTransitionsEnabled) "${settings.crossfadeSeconds}s Fade" else null
+                )
                 NovaSettingsCard {
                     NovaSwitchSettingRow(
                         icon = Icons.Rounded.GraphicEq,
@@ -99,16 +109,56 @@ fun PlaybackSettingsPage(
                         onCheckedChange = viewModel::setGaplessPlayback
                     )
                     NovaSettingsDivider()
-                    NovaGlassSliderRow(
+                    NovaSwitchSettingRow(
                         icon = Icons.Rounded.Tune,
-                        title = "Crossfade",
-                        subtitle = "Smooth volume ramp between consecutive tracks",
-                        valueLabel = if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s",
-                        value = settings.crossfadeSeconds.toFloat(),
-                        valueRange = 0f..10f,
-                        steps = 9,
-                        onValueChange = { viewModel.setCrossfadeSeconds(it.roundToInt()) }
+                        title = "Smooth Transitions",
+                        subtitle = if (settings.smoothTransitionsEnabled) {
+                            "Overlapping ${settings.crossfadeSeconds}s equal-power crossfade between tracks"
+                        } else {
+                            "Blend track endings into the next song without harsh cuts"
+                        },
+                        checked = settings.smoothTransitionsEnabled,
+                        onCheckedChange = viewModel::setSmoothTransitionsEnabled
                     )
+                    AnimatedVisibility(
+                        visible = settings.smoothTransitionsEnabled,
+                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 46.dp, top = 2.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Crossfade Duration",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${settings.crossfadeSeconds}s",
+                                    style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            NovaSegmentedGlassBar(
+                                options = TrackTransitionEngine.SUPPORTED_CROSSFADE_SECONDS.map { it to "${it}s" },
+                                selected = TrackTransitionEngine.snapCrossfadeSeconds(settings.crossfadeSeconds),
+                                onSelect = viewModel::setCrossfadeSeconds
+                            )
+                            Text(
+                                text = "Equal-power curve preserves steady loudness and automatically scales down on short tracks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     NovaSettingsDivider()
                     NovaSwitchSettingRow(
                         icon = Icons.Rounded.VolumeUp,
@@ -117,6 +167,120 @@ fun PlaybackSettingsPage(
                         checked = settings.replayGainEnabled,
                         onCheckedChange = viewModel::setReplayGainEnabled
                     )
+                }
+            }
+        }
+
+        item(key = "playback_smart_silence") {
+            val minDurationSec = (settings.smartSilenceMinDurationMs / 1000f)
+                .coerceIn(
+                    SmartSilenceConfig.MIN_ALLOWED_SILENCE_MS / 1000f,
+                    SmartSilenceConfig.MAX_ALLOWED_SILENCE_MS / 1000f
+                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NovaSectionHeader(
+                    title = "Smart Silence Removal",
+                    icon = Icons.Rounded.SkipNext,
+                    trailingBadge = if (settings.smartSilenceEnabled) settings.smartSilenceSensitivity.label else "Off"
+                )
+                NovaSettingsCard {
+                    NovaSwitchSettingRow(
+                        icon = Icons.Rounded.SkipNext,
+                        title = "Smart Silence Removal",
+                        subtitle = "Skip dead air at track edges and long silent gaps while preserving soft vocals and quiet passages",
+                        checked = settings.smartSilenceEnabled,
+                        onCheckedChange = viewModel::setSmartSilenceEnabled
+                    )
+                    AnimatedVisibility(
+                        visible = settings.smartSilenceEnabled,
+                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            NovaSettingsDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Silence Sensitivity",
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = settings.smartSilenceSensitivity.label,
+                                        style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                NovaSegmentedGlassBar(
+                                    options = SmartSilenceSensitivity.entries.map { it to it.label },
+                                    selected = settings.smartSilenceSensitivity,
+                                    onSelect = viewModel::setSmartSilenceSensitivity
+                                )
+                                Text(
+                                    text = settings.smartSilenceSensitivity.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            NovaSettingsDivider()
+                            NovaGlassSliderRow(
+                                icon = Icons.Rounded.Timer,
+                                title = "Minimum Silence Duration",
+                                subtitle = "Only skip internal gaps longer than this threshold",
+                                valueLabel = String.format(Locale.US, "%.1fs", minDurationSec),
+                                value = minDurationSec,
+                                valueRange = (SmartSilenceConfig.MIN_ALLOWED_SILENCE_MS / 1000f)..(SmartSilenceConfig.MAX_ALLOWED_SILENCE_MS / 1000f),
+                                steps = 7,
+                                onValueChange = { rawSeconds ->
+                                    val snappedHalfSec = ((rawSeconds * 2f).roundToInt() * 500)
+                                        .coerceIn(
+                                            SmartSilenceConfig.MIN_ALLOWED_SILENCE_MS,
+                                            SmartSilenceConfig.MAX_ALLOWED_SILENCE_MS
+                                        )
+                                    viewModel.setSmartSilenceMinDurationMs(snappedHalfSec)
+                                }
+                            )
+                            NovaSettingsDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Apply To",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                NovaSegmentedGlassBar(
+                                    options = SmartSilenceScope.entries.map { it to it.label },
+                                    selected = settings.smartSilenceScope,
+                                    onSelect = viewModel::setSmartSilenceScope
+                                )
+                                Text(
+                                    text = settings.smartSilenceScope.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

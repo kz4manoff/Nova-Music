@@ -21,6 +21,7 @@ import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.preferences.AppSettings
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.service.MusicService
 import com.novamusic.player.service.PlaybackSessionContract
 import com.novamusic.player.widget.NovaWidgetCoordinator
@@ -54,7 +55,6 @@ class AudioPlayerManager(
     private var mediaController: MediaController? = null
     private var positionJob: Job? = null
     private var sleepTimerJob: Job? = null
-    private var crossfadeJob: Job? = null
     private var lastRecordedSongId: Long = -1L
     private var hasRestoredSession = false
     private var pendingPlaybackAction: (() -> Unit)? = null
@@ -64,9 +64,27 @@ class AudioPlayerManager(
     @Volatile
     private var widgetCoordinator: NovaWidgetCoordinator? = null
 
+    @Volatile
+    private var youTubePlaybackHandler: ((Song, List<Song>) -> Unit)? = null
+
+    @Volatile
+    private var youTubeQueueHandler: ((Song, Boolean) -> Unit)? = null
+
     fun bindWidgetCoordinator(coordinator: NovaWidgetCoordinator) {
         widgetCoordinator = coordinator
     }
+
+    fun bindYouTubeHandlers(
+        onPlay: (Song, List<Song>) -> Unit,
+        onQueue: (Song, Boolean) -> Unit
+    ) {
+        youTubePlaybackHandler = onPlay
+        youTubeQueueHandler = onQueue
+    }
+
+    /** Used by MusicService to skip crossfade when sleep timer will stop after current track. */
+    fun isStopAfterCurrentTrackActive(): Boolean =
+        _playerState.value.sleepTimer.stopAfterCurrentTrack
 
     init {
         scope.launch {
@@ -77,39 +95,7 @@ class AudioPlayerManager(
                     prevShowArtwork = settings.showNotificationArtwork
                     refreshMediaItemMetadataArtwork(settings.showNotificationArtwork)
                 }
-                applyTargetPlaybackVolume()
             }
-        }
-    }
-
-    private fun targetVolume(): Float = if (currentSettings.replayGainEnabled) 0.84f else 1.0f
-
-    private fun applyTargetPlaybackVolume() {
-        val controller = mediaController ?: return
-        if (crossfadeJob?.isActive != true) {
-            controller.volume = targetVolume()
-        }
-    }
-
-    private fun runFadeInIfNeeded() {
-        val controller = mediaController ?: return
-        val fadeSec = currentSettings.crossfadeSeconds
-        val endVol = targetVolume()
-        crossfadeJob?.cancel()
-        if (fadeSec <= 0) {
-            controller.volume = endVol
-            return
-        }
-        val durationMs = (fadeSec * 600L).coerceIn(450L, 4500L)
-        crossfadeJob = scope.launch {
-            val steps = 16
-            val stepMs = durationMs / steps
-            for (i in 1..steps) {
-                val frac = i.toFloat() / steps.toFloat()
-                controller.volume = (endVol * (0.18f + 0.82f * frac)).coerceIn(0f, 1f)
-                delay(stepMs)
-            }
-            controller.volume = endVol
         }
     }
 
@@ -135,7 +121,6 @@ class AudioPlayerManager(
             if (isPlaying) {
                 consecutiveErrors = 0
                 _playerState.value = _playerState.value.copy(playbackError = null)
-                applyTargetPlaybackVolume()
                 startPositionTicker()
             } else {
                 stopPositionTicker()
@@ -150,8 +135,6 @@ class AudioPlayerManager(
                 _playerState.value = _playerState.value.copy(
                     sleepTimer = SleepTimerState()
                 )
-            } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
-                runFadeInIfNeeded()
             }
             syncStateFromController()
             val songId = mediaItem?.mediaId?.toLongOrNull() ?: -1L
@@ -170,6 +153,7 @@ class AudioPlayerManager(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrors = 0
+                _playerState.value = _playerState.value.copy(playbackError = null)
             } else if (playbackState == Player.STATE_ENDED &&
                 currentSettings.autoplayEnabled &&
                 mediaController?.repeatMode == Player.REPEAT_MODE_OFF
@@ -228,10 +212,23 @@ class AudioPlayerManager(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val currentSong = _playerState.value.currentSong
+            val isRemote = currentSong?.isOnline == true && currentSong.isDownloaded.not()
+            val message = if (isRemote) {
+                "Unable to stream track. Check your connection or try another song."
+            } else {
+                error.localizedMessage ?: "Unable to play this audio file"
+            }
             _playerState.value = _playerState.value.copy(
-                playbackError = error.localizedMessage ?: "Unable to play this audio file"
+                playbackError = message,
+                isBuffering = false
             )
             val controller = mediaController ?: return
+            if (isRemote) {
+                controller.pause()
+                syncStateFromController()
+                return
+            }
             consecutiveErrors++
             val itemCount = controller.mediaItemCount
             if (itemCount > 1 && controller.hasNextMediaItem() && consecutiveErrors < itemCount) {
@@ -310,6 +307,7 @@ class AudioPlayerManager(
         val byId = allSongs.associateBy { it.id }
         val queueSongs = saved.queueSongIds.mapNotNull { byId[it] }
             .ifEmpty { listOfNotNull(byId[saved.lastSongId]) }
+            .filterNot { it.isYouTubeTrack }
 
         if (queueSongs.isEmpty()) {
             hasRestoredSession = true
@@ -324,7 +322,6 @@ class AudioPlayerManager(
             restoreOnly = true,
             originalQueueIds = saved.originalQueueSongIds
         )
-        controller.volume = targetVolume()
         controller.prepare()
         controller.playWhenReady = false
         hasRestoredSession = true
@@ -332,7 +329,13 @@ class AudioPlayerManager(
     }
 
     fun playSong(song: Song, queue: List<Song> = listOf(song)) {
-        val effectiveQueue = if (queue.any { it.id == song.id }) queue else listOf(song) + queue
+        if (song.isYouTubeTrack) {
+            pausePlayback()
+            youTubePlaybackHandler?.invoke(song, queue.filter { it.isYouTubeTrack })
+            return
+        }
+        val safeQueue = queue.filterNot { it.isYouTubeTrack }
+        val effectiveQueue = if (safeQueue.any { it.id == song.id }) safeQueue else listOf(song) + safeQueue
         registerSongs(effectiveQueue)
         val startIndex = effectiveQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
 
@@ -347,7 +350,6 @@ class AudioPlayerManager(
         val mediaItems = effectiveQueue.map { it.toMediaItem(currentSettings.showNotificationArtwork) }
         controller.setMediaItems(mediaItems, startIndex, 0L)
         controller.prepare()
-        runFadeInIfNeeded()
         controller.play()
         recordRecentSessionSong(song.id)
         lastRecordedSongId = song.id
@@ -368,21 +370,44 @@ class AudioPlayerManager(
 
     fun playQueue(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
-        registerSongs(songs)
+        val requestedSong = songs.getOrNull(startIndex.coerceIn(0, songs.lastIndex))
+        if (requestedSong != null && requestedSong.isYouTubeTrack) {
+            pausePlayback()
+            youTubePlaybackHandler?.invoke(requestedSong, songs.filter { it.isYouTubeTrack })
+            return
+        }
+        val exoSongs = songs.filterNot { it.isYouTubeTrack }
+        if (exoSongs.isEmpty()) {
+            val firstYt = songs.firstOrNull { it.isYouTubeTrack } ?: return
+            pausePlayback()
+            youTubePlaybackHandler?.invoke(firstYt, songs.filter { it.isYouTubeTrack })
+            return
+        }
+        val safeTargetIndex = if (requestedSong != null) {
+            exoSongs.indexOfFirst { it.id == requestedSong.id }.coerceAtLeast(0)
+        } else {
+            startIndex.coerceIn(0, exoSongs.lastIndex)
+        }
+        if (exoSongs.size < songs.size) {
+            _playerState.value = _playerState.value.copy(
+                playbackError = "YouTube items in this playlist are played in the YouTube player."
+            )
+        }
+        registerSongs(exoSongs)
         val controller = mediaController ?: run {
-            pendingPlaybackAction = { playQueue(songs, startIndex, shuffle) }
+            pendingPlaybackAction = { playQueue(exoSongs, safeTargetIndex, shuffle) }
             connect()
             return
         }
-        val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
-        controller.setMediaItems(songs.map { it.toMediaItem(currentSettings.showNotificationArtwork) }, safeIndex, 0L)
+        controller.setMediaItems(exoSongs.map { it.toMediaItem(currentSettings.showNotificationArtwork) }, safeTargetIndex, 0L)
         controller.prepare()
-        runFadeInIfNeeded()
         controller.play()
-        val firstSong = songs[safeIndex]
+        val firstSong = exoSongs[safeTargetIndex]
         recordRecentSessionSong(firstSong.id)
         lastRecordedSongId = firstSong.id
-        _playerState.value = _playerState.value.copy(playbackError = null)
+        if (exoSongs.size == songs.size) {
+            _playerState.value = _playerState.value.copy(playbackError = null)
+        }
         scope.launch { repository.recordSongPlayed(firstSong.id) }
 
         if (shuffle) {
@@ -391,11 +416,11 @@ class AudioPlayerManager(
                 restoreOnly = true,
                 originalQueueIds = emptyList()
             )
-        } else if (_playerState.value.playbackMode == PlaybackMode.SMART_SHUFFLE && songs.size > 1) {
+        } else if (_playerState.value.playbackMode == PlaybackMode.SMART_SHUFFLE && exoSongs.size > 1) {
             setPlaybackMode(
                 mode = PlaybackMode.SMART_SHUFFLE,
                 restoreOnly = false,
-                originalQueueIds = songs.map { it.id }
+                originalQueueIds = exoSongs.map { it.id }
             )
         }
         syncStateFromController()
@@ -507,6 +532,10 @@ class AudioPlayerManager(
     }
 
     fun playNext(song: Song) {
+        if (song.isYouTubeTrack) {
+            youTubeQueueHandler?.invoke(song, true)
+            return
+        }
         registerSongs(listOf(song))
         val controller = mediaController ?: return
         if (controller.mediaItemCount == 0) {
@@ -520,6 +549,10 @@ class AudioPlayerManager(
     }
 
     fun addToQueue(song: Song) {
+        if (song.isYouTubeTrack) {
+            youTubeQueueHandler?.invoke(song, false)
+            return
+        }
         registerSongs(listOf(song))
         val controller = mediaController ?: return
         if (controller.mediaItemCount == 0) {
@@ -609,14 +642,6 @@ class AudioPlayerManager(
                     val dur = controller.duration.takeIf { it > 0L }
                         ?: _playerState.value.currentSong?.durationMs
                         ?: 0L
-                    val crossfadeWindowMs = currentSettings.crossfadeSeconds * 1000L
-                    if (crossfadeWindowMs > 0L && dur > crossfadeWindowMs + 1500L && controller.hasNextMediaItem()) {
-                        val remainingMs = dur - pos
-                        if (remainingMs in 1L..crossfadeWindowMs) {
-                            val fadeOutFrac = (remainingMs.toFloat() / crossfadeWindowMs.toFloat()).coerceIn(0.15f, 1f)
-                            controller.volume = targetVolume() * fadeOutFrac
-                        }
-                    }
                     val updated = _playerState.value.copy(
                         positionMs = pos,
                         durationMs = dur,
@@ -672,6 +697,7 @@ class AudioPlayerManager(
             queue = queue,
             currentQueueIndex = currentIdx,
             isPlaying = controller.isPlaying,
+            isBuffering = controller.playbackState == Player.STATE_BUFFERING,
             positionMs = controller.currentPosition.coerceAtLeast(0L),
             durationMs = duration,
             playbackMode = sessionMode
@@ -691,9 +717,10 @@ class AudioPlayerManager(
     private fun persistPlaybackSnapshot() {
         val controller = mediaController ?: return
         val currentSongId = controller.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        if (currentSongId <= 0L) return
         val pos = controller.currentPosition.coerceAtLeast(0L)
         val queueIds = (0 until controller.mediaItemCount).mapNotNull {
-            controller.getMediaItemAt(it).mediaId.toLongOrNull()
+            controller.getMediaItemAt(it).mediaId.toLongOrNull()?.takeIf { id -> id > 0L }
         }
         val mode = _playerState.value.playbackMode
 

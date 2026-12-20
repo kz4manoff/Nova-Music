@@ -7,6 +7,7 @@ object NovaDestinations {
     const val LIBRARY = "library"
     const val LIBRARY_SEARCH = "library?search=true"
     const val SEARCH = "search"
+    const val DISCOVER = "discover"
     const val PLAYLISTS = "playlists"
     const val WRAPPED = "wrapped"
     const val EQUALIZER = "equalizer"

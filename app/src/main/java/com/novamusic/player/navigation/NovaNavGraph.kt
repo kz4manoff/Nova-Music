@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -79,6 +80,8 @@ import com.novamusic.player.ui.components.LocalPlayerAnimationStyle
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberReducedMotion
 import kotlin.math.roundToInt
+import com.novamusic.player.ui.discover.DiscoverScreen
+import com.novamusic.player.ui.discover.DiscoverViewModel
 import com.novamusic.player.ui.equalizer.EqualizerScreen
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
 import com.novamusic.player.ui.home.HomeScreen
@@ -109,8 +112,11 @@ import com.novamusic.player.ui.settings.SettingsViewModel
 import com.novamusic.player.ui.settings.StorageSettingsPage
 import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.rememberArtworkPalette
+import com.novamusic.player.ui.components.AddToPlaylistDialog
 import com.novamusic.player.ui.wrapped.WrappedScreen
 import com.novamusic.player.ui.wrapped.WrappedViewModel
+import com.novamusic.player.ui.youtube.YouTubeIFramePlayerSheet
+import com.novamusic.player.ui.youtube.YouTubeViewModel
 import com.novamusic.player.update.UpdateUiState
 
 @Composable
@@ -129,6 +135,8 @@ fun NovaMainAppShell(
     val playerViewModel: PlayerViewModel = viewModel(factory = factory)
     val equalizerViewModel: EqualizerViewModel = viewModel(factory = factory)
     val playlistsViewModel: PlaylistsViewModel = viewModel(factory = factory)
+    val discoverViewModel: DiscoverViewModel = viewModel(factory = factory)
+    val youTubeViewModel: YouTubeViewModel = viewModel(factory = factory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
     val wrappedViewModel: WrappedViewModel = viewModel(factory = factory)
 
@@ -137,6 +145,9 @@ fun NovaMainAppShell(
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
     val appSettings by settingsViewModel.appSettings.collectAsStateWithLifecycle()
     val updateState by container.updateManager.uiState.collectAsStateWithLifecycle()
+    val youTubePlaybackRequest by youTubeViewModel.playbackRequest.collectAsStateWithLifecycle()
+    val youTubeState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
+    val youTubePlaylists by youTubeViewModel.playlists.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showNowPlaying by remember { mutableStateOf(openNowPlayingTrigger > 0) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
@@ -194,6 +205,7 @@ fun NovaMainAppShell(
                 deepLinkRoute == NovaDestinations.SETTINGS_UPDATES -> openUpdatesDestination()
                 deepLinkRoute in setOf(
                     NovaDestinations.HOME,
+                    NovaDestinations.DISCOVER,
                     NovaDestinations.LIBRARY,
                     NovaDestinations.SEARCH,
                     NovaDestinations.PLAYLISTS
@@ -261,10 +273,11 @@ fun NovaMainAppShell(
     }
     val isWrappedRoute = currentRoute == NovaDestinations.WRAPPED
 
-    // 4 Floating Liquid Glass Tabs in exact order: Home, Library, Search, Playlists
+    // 5 Floating Liquid Glass Tabs: Home, Discover, Library, Search, Playlists
     val bottomTabs = remember {
         listOf(
             LiquidGlassNavTab(NovaDestinations.HOME, "Home", Icons.Rounded.Home),
+            LiquidGlassNavTab(NovaDestinations.DISCOVER, "Discover", Icons.Rounded.Explore),
             LiquidGlassNavTab(NovaDestinations.LIBRARY, "Library", Icons.Rounded.LibraryBooks),
             LiquidGlassNavTab(NovaDestinations.SEARCH, "Search", Icons.Rounded.Search),
             LiquidGlassNavTab(NovaDestinations.PLAYLISTS, "Playlists", Icons.Rounded.QueueMusic)
@@ -547,6 +560,19 @@ fun NovaMainAppShell(
                             viewModel = playlistsViewModel,
                             onOpenPlaylist = { pid -> navController.navigate(NovaDestinations.playlistDetail(pid)) },
                             onOpenFavorites = { navController.navigate(NovaDestinations.FAVORITES_DETAIL) },
+                            bottomContentPadding = miniPlayerHeight
+                        )
+                    }
+
+                    composable(NovaDestinations.DISCOVER) {
+                        DiscoverScreen(
+                            viewModel = discoverViewModel,
+                            youTubeViewModel = youTubeViewModel,
+                            onOpenSettings = {
+                                navController.navigate(NovaDestinations.SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -938,6 +964,39 @@ fun NovaMainAppShell(
                     onOpenSystemOutput = { playerViewModel.openSystemSoundOutputPanel(context) },
                     onOpenBluetoothSettings = { playerViewModel.openBluetoothSettings(context) },
                     onDismiss = { showAudioOutputSheet = false }
+                )
+            }
+
+            // Policy-compliant official YouTube IFrame Player overlay
+            AnimatedVisibility(
+                visible = youTubePlaybackRequest != null,
+                enter = if (reducedMotion) fadeIn(tween(110)) else slideInVertically(
+                    animationSpec = spring<IntOffset>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                    initialOffsetY = { it }
+                ) + fadeIn(tween(220)),
+                exit = if (reducedMotion) fadeOut(tween(100)) else slideOutVertically(
+                    animationSpec = tween(210, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                ) + fadeOut(tween(180))
+            ) {
+                youTubePlaybackRequest?.let { ytRequest ->
+                    YouTubeIFramePlayerSheet(
+                        request = ytRequest,
+                        onPrevious = youTubeViewModel::playPreviousQueued,
+                        onNext = youTubeViewModel::playNextQueued,
+                        onSelectQueueIndex = youTubeViewModel::jumpToQueueIndex,
+                        onAddToPlaylist = youTubeViewModel::requestAddToPlaylist,
+                        onDismiss = youTubeViewModel::dismissPlayer
+                    )
+                }
+            }
+
+            if (youTubeState.itemPendingPlaylist != null) {
+                AddToPlaylistDialog(
+                    playlists = youTubePlaylists,
+                    onSelectPlaylist = youTubeViewModel::addPendingToPlaylist,
+                    onCreatePlaylist = youTubeViewModel::createPlaylistAndAddPending,
+                    onDismiss = youTubeViewModel::dismissPlaylistDialog
                 )
             }
         }
