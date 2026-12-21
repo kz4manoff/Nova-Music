@@ -307,7 +307,7 @@ class AudioPlayerManager(
         val byId = allSongs.associateBy { it.id }
         val queueSongs = saved.queueSongIds.mapNotNull { byId[it] }
             .ifEmpty { listOfNotNull(byId[saved.lastSongId]) }
-            .filterNot { it.isYouTubeTrack }
+            .filter { PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme) }
 
         if (queueSongs.isEmpty()) {
             hasRestoredSession = true
@@ -334,7 +334,15 @@ class AudioPlayerManager(
             youTubePlaybackHandler?.invoke(song, queue.filter { it.isYouTubeTrack })
             return
         }
-        val safeQueue = queue.filterNot { it.isYouTubeTrack }
+        if (!PlaybackSourcePolicy.supportsTrueBackgroundPlayback(song.isYouTubeTrack, song.uri.scheme)) {
+            _playerState.value = _playerState.value.copy(
+                playbackError = "This audio source is not supported for background playback."
+            )
+            return
+        }
+        val safeQueue = queue.filter {
+            PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme)
+        }
         val effectiveQueue = if (safeQueue.any { it.id == song.id }) safeQueue else listOf(song) + safeQueue
         registerSongs(effectiveQueue)
         val startIndex = effectiveQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
@@ -501,6 +509,16 @@ class AudioPlayerManager(
             SessionCommand(PlaybackSessionContract.ACTION_CYCLE_PLAYBACK_MODE, Bundle.EMPTY),
             Bundle.EMPTY
         )
+    }
+
+    fun toggleShuffle() {
+        val target = PlaybackSourcePolicy.nextShuffleMode(_playerState.value.playbackMode)
+        setPlaybackMode(mode = target, restoreOnly = false)
+    }
+
+    fun cycleRepeat() {
+        val target = PlaybackSourcePolicy.nextRepeatMode(_playerState.value.playbackMode)
+        setPlaybackMode(mode = target, restoreOnly = false)
     }
 
     fun setPlaybackMode(

@@ -303,7 +303,8 @@ fun NowPlayingScreen(
                     )
                     Spacer(modifier = Modifier.height(1.dp))
                     AnimatedContent(
-                        targetState = song?.album?.takeIf { it.isNotBlank() } ?: "Offline Library",
+                        targetState = song?.album?.takeIf { it.isNotBlank() }
+                            ?: if (song?.isOnline == true && !song.isDownloaded) "Licensed Stream" else "Offline Library",
                         transitionSpec = {
                             if (reducedMotion) fadeIn(tween(80)) togetherWith fadeOut(tween(80))
                             else fadeIn(tween(240)) togetherWith fadeOut(tween(160))
@@ -396,6 +397,8 @@ fun NowPlayingScreen(
                             onToggleFavorite = { viewModel.toggleFavorite(song.id) },
                             onSeek = viewModel::seekTo,
                             onCyclePlaybackMode = viewModel::cyclePlaybackMode,
+                            onToggleShuffle = viewModel::toggleShuffle,
+                            onCycleRepeat = viewModel::cycleRepeat,
                             onPrevious = triggerPreviousTrack,
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onNext = triggerNextTrack,
@@ -446,6 +449,8 @@ fun NowPlayingScreen(
                         onToggleFavorite = { viewModel.toggleFavorite(song.id) },
                         onSeek = viewModel::seekTo,
                         onCyclePlaybackMode = viewModel::cyclePlaybackMode,
+                        onToggleShuffle = viewModel::toggleShuffle,
+                        onCycleRepeat = viewModel::cycleRepeat,
                         onPrevious = triggerPreviousTrack,
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onNext = triggerNextTrack,
@@ -891,6 +896,8 @@ private fun AppleMusicPlayerControlsBlock(
     onToggleFavorite: () -> Unit,
     onSeek: (Long) -> Unit,
     onCyclePlaybackMode: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -1111,6 +1118,8 @@ private fun AppleMusicPlayerControlsBlock(
             isPlaying = playerState.isPlaying,
             playbackMode = playerState.playbackMode,
             onCyclePlaybackMode = onCyclePlaybackMode,
+            onToggleShuffle = onToggleShuffle,
+            onCycleRepeat = onCycleRepeat,
             onPrevious = onPrevious,
             onTogglePlayPause = onTogglePlayPause,
             onNext = onNext

@@ -2392,11 +2392,14 @@ fun LiquidGlassPlayerControls(
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleShuffle: (() -> Unit)? = null,
+    onCycleRepeat: (() -> Unit)? = null
 ) {
-    val palette = LocalArtworkPalette.current
-    val novaColors = LocalNovaColors.current
     val accent = MaterialTheme.colorScheme.primary
+    val shuffleActive = playbackMode == PlaybackMode.SHUFFLE || playbackMode == PlaybackMode.SMART_SHUFFLE
+    val repeatActive = playbackMode == PlaybackMode.REPEAT_ALL || playbackMode == PlaybackMode.REPEAT_ONE
+    val repeatIcon = if (playbackMode == PlaybackMode.REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
 
     val playInteraction = remember { MutableInteractionSource() }
     val isPlayPressed by playInteraction.collectIsPressedAsState()
@@ -2411,17 +2414,24 @@ fun LiquidGlassPlayerControls(
 
     Row(
         modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            LiquidGlassPlaybackModeButton(
-                playbackMode = playbackMode,
-                onClick = onCyclePlaybackMode
-            )
-        }
+        LiquidGlassIconButton(
+            icon = Icons.Rounded.Shuffle,
+            contentDescription = if (playbackMode == PlaybackMode.SMART_SHUFFLE) {
+                "Smart Shuffle On"
+            } else if (shuffleActive) {
+                "Shuffle On"
+            } else {
+                "Shuffle Off"
+            },
+            size = 44.dp,
+            iconSize = 21.dp,
+            active = shuffleActive,
+            showDotWhenActive = true,
+            onClick = onToggleShuffle ?: onCyclePlaybackMode
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2438,7 +2448,7 @@ fun LiquidGlassPlayerControls(
             // Large Floating Optical Liquid Glass Play/Pause Lens
             Box(
                 modifier = Modifier
-                    .size(80.dp)
+                    .size(78.dp)
                     .scale(playScale)
                     .shadow(
                         elevation = 24.dp,
@@ -2500,7 +2510,19 @@ fun LiquidGlassPlayerControls(
             )
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        LiquidGlassIconButton(
+            icon = repeatIcon,
+            contentDescription = when (playbackMode) {
+                PlaybackMode.REPEAT_ONE -> "Repeat One"
+                PlaybackMode.REPEAT_ALL -> "Repeat All"
+                else -> "Repeat Off"
+            },
+            size = 44.dp,
+            iconSize = 21.dp,
+            active = repeatActive,
+            showDotWhenActive = true,
+            onClick = onCycleRepeat ?: onCyclePlaybackMode
+        )
     }
 }
 

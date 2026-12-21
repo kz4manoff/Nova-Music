@@ -2,13 +2,11 @@ package com.novamusic.player.ui.discover
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,7 +87,6 @@ fun DiscoverScreen(
     val context = LocalContext.current
 
     val downloadsById = remember(downloads) { downloads.associateBy { it.songId } }
-    val completedCount = remember(downloads) { downloads.count { it.isAvailableOffline } }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -119,36 +116,20 @@ fun DiscoverScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             LiquidGlassTopBar(
                 title = "Discover",
-                subtitle = if (state.selectedTab == DiscoverTab.YOUTUBE) {
-                    if (ytState.isConfigured) "YouTube Music Discovery" else "YouTube API setup needed"
-                } else {
-                    state.providerInfo.displayName
-                },
+                subtitle = if (ytState.isConfigured) "YouTube Music Discovery" else "YouTube API setup needed",
                 trailingActions = {
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.Search,
                         contentDescription = "Search online music",
                         size = 40.dp,
-                        onClick = {
-                            if (state.selectedTab == DiscoverTab.YOUTUBE) {
-                                youTubeViewModel.openSearchScreen()
-                            } else {
-                                viewModel.openSearchFocused()
-                            }
-                        }
+                        onClick = { youTubeViewModel.openSearchScreen() }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "Refresh Discover",
                         size = 40.dp,
-                        onClick = {
-                            if (state.selectedTab == DiscoverTab.YOUTUBE) {
-                                youTubeViewModel.loadDiscoverFeed(forceRefresh = true)
-                            } else {
-                                viewModel.loadFeed(forceRefresh = true)
-                            }
-                        }
+                        onClick = { youTubeViewModel.loadDiscoverFeed(forceRefresh = true) }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     LiquidGlassIconButton(
@@ -161,93 +142,25 @@ fun DiscoverScreen(
             )
 
             DiscoverTabSwitcher(
-                selectedTab = state.selectedTab,
-                downloadsBadgeCount = completedCount,
-                onSelectTab = viewModel::selectTab,
+                onSelectDiscover = { viewModel.selectTab(DiscoverTab.EXPLORE) },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
-            AnimatedContent(
-                targetState = state.selectedTab,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "discover_tab_switch",
-                modifier = Modifier.weight(1f)
-            ) { tab ->
-                when (tab) {
-                    DiscoverTab.YOUTUBE -> YouTubeDiscoverContent(
-                        state = ytState,
-                        favoriteIds = favoriteIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onOpenSearch = { youTubeViewModel.openSearchScreen() },
-                        onSelectCategory = { youTubeViewModel.selectCategory(it) },
-                        onSelectArtistSuggestion = { youTubeViewModel.searchArtistSuggestion(it) },
-                        onRetryFeed = { youTubeViewModel.loadDiscoverFeed(forceRefresh = true) },
-                        onPlayVideo = { item, queue -> youTubeViewModel.playVideo(item, queue) },
-                        onPlayNext = { youTubeViewModel.playNextInQueue(it) },
-                        onAddToQueue = { youTubeViewModel.addToQueue(it) },
-                        onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
-                        onToggleFavorite = { youTubeViewModel.toggleFavorite(it) }
-                    )
-                    DiscoverTab.EXPLORE -> DiscoverExploreContent(
-                        state = state,
-                        downloadsById = downloadsById,
-                        completedDownloadsCount = completedCount,
-                        favoriteIds = favoriteIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onOpenSearch = { viewModel.openSearchFocused() },
-                        onOpenDownloads = { viewModel.selectTab(DiscoverTab.DOWNLOADS) },
-                        onSelectCategory = viewModel::selectCategory,
-                        onLoadMoreCategory = viewModel::loadMoreCategoryTracks,
-                        onRetryFeed = { viewModel.loadFeed(forceRefresh = true) },
-                        onPlayTrack = viewModel::playTrack,
-                        onPlayNext = viewModel::playNext,
-                        onAddToQueue = viewModel::addToQueue,
-                        onToggleFavorite = viewModel::toggleFavorite,
-                        onAddToPlaylist = viewModel::requestAddToPlaylist,
-                        onOpenArtist = viewModel::openArtistProfile,
-                        onOpenArtistByName = viewModel::openArtistByName,
-                        onOpenAlbum = viewModel::openAlbum,
-                        onDownload = viewModel::startDownload,
-                        onCancelDownload = viewModel::cancelDownload,
-                        onRetryDownload = viewModel::retryDownload,
-                        onDeleteDownload = viewModel::deleteDownload
-                    )
-                    DiscoverTab.SEARCH -> DiscoverSearchContent(
-                        state = state,
-                        downloadsById = downloadsById,
-                        favoriteIds = favoriteIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onQueryChange = { viewModel.onSearchQueryChanged(it) },
-                        onSelectScope = viewModel::selectSearchScope,
-                        onSelectCategory = viewModel::selectCategory,
-                        onRecentSearchClick = { viewModel.onSearchQueryChanged(it, immediate = true) },
-                        onRetry = viewModel::submitSearch,
-                        onLoadMoreSongs = viewModel::loadMoreSearchSongs,
-                        onPlayTrack = viewModel::playTrack,
-                        onPlayNext = viewModel::playNext,
-                        onAddToQueue = viewModel::addToQueue,
-                        onToggleFavorite = viewModel::toggleFavorite,
-                        onAddToPlaylist = viewModel::requestAddToPlaylist,
-                        onOpenArtist = viewModel::openArtistProfile,
-                        onOpenArtistByName = viewModel::openArtistByName,
-                        onOpenAlbum = viewModel::openAlbum,
-                        onOpenPlaylist = viewModel::openPlaylist,
-                        onDownload = viewModel::startDownload,
-                        onCancelDownload = viewModel::cancelDownload,
-                        onRetryDownload = viewModel::retryDownload,
-                        onDeleteDownload = viewModel::deleteDownload
-                    )
-                    DiscoverTab.DOWNLOADS -> DiscoverDownloadsContent(
-                        downloads = downloads,
-                        totalBytes = state.totalDownloadedBytes,
-                        bottomContentPadding = bottomContentPadding,
-                        onPlayDownload = { item -> viewModel.playDownloadedTrack(item, downloads) },
-                        onCancelDownload = viewModel::cancelDownload,
-                        onRetryDownload = viewModel::retryDownload,
-                        onDeleteDownload = viewModel::deleteDownload,
-                        onExploreOnline = { viewModel.selectTab(DiscoverTab.EXPLORE) }
-                    )
-                }
+            Box(modifier = Modifier.weight(1f)) {
+                YouTubeDiscoverContent(
+                    state = ytState,
+                    favoriteIds = favoriteIds,
+                    bottomContentPadding = bottomContentPadding,
+                    onOpenSearch = { youTubeViewModel.openSearchScreen() },
+                    onSelectCategory = { youTubeViewModel.selectCategory(it) },
+                    onSelectArtistSuggestion = { youTubeViewModel.searchArtistSuggestion(it) },
+                    onRetryFeed = { youTubeViewModel.loadDiscoverFeed(forceRefresh = true) },
+                    onPlayVideo = { item, queue -> youTubeViewModel.playVideo(item, queue) },
+                    onPlayNext = { youTubeViewModel.playNextInQueue(it) },
+                    onAddToQueue = { youTubeViewModel.addToQueue(it) },
+                    onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
+                    onToggleFavorite = { youTubeViewModel.toggleFavorite(it) }
+                )
             }
         }
 
@@ -353,9 +266,7 @@ fun DiscoverScreen(
 
 @Composable
 private fun DiscoverTabSwitcher(
-    selectedTab: DiscoverTab,
-    downloadsBadgeCount: Int,
-    onSelectTab: (DiscoverTab) -> Unit,
+    onSelectDiscover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val novaColors = LocalNovaColors.current
@@ -372,32 +283,24 @@ private fun DiscoverTabSwitcher(
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        DiscoverTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            val label = if (tab == DiscoverTab.DOWNLOADS && downloadsBadgeCount > 0) {
-                "Saved ($downloadsBadgeCount)"
-            } else {
-                tab.label
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) accent else Color.Transparent)
-                    .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(accent)
+                .clickable(onClick = onSelectDiscover)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = DiscoverTab.EXPLORE.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

@@ -105,6 +105,8 @@ class PlayerViewModel(
     fun skipToNext() = playerManager.skipToNext()
     fun skipToPrevious() = playerManager.skipToPrevious()
     fun cyclePlaybackMode() = playerManager.cyclePlaybackMode()
+    fun toggleShuffle() = playerManager.toggleShuffle()
+    fun cycleRepeat() = playerManager.cycleRepeat()
     fun setPlaybackMode(mode: com.novamusic.player.data.model.PlaybackMode) = playerManager.setPlaybackMode(mode)
     fun jumpToQueueIndex(index: Int) = playerManager.jumpToQueueIndex(index)
     fun removeFromQueue(index: Int) = playerManager.removeFromQueue(index)

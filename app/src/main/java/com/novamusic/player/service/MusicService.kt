@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
@@ -40,11 +41,13 @@ import com.novamusic.player.AppContainer
 import com.novamusic.player.MainActivity
 import com.novamusic.player.NovaMusicApplication
 import com.novamusic.player.R
+import com.novamusic.player.audio.PlaybackSourcePolicy
 import com.novamusic.player.audio.SmartShuffleEngine
 import com.novamusic.player.audio.SmartSilenceAudioProcessor
 import com.novamusic.player.audio.SmartSilenceAudioProcessorChain
 import com.novamusic.player.audio.SmartSilenceConfig
 import com.novamusic.player.audio.TrackTransitionEngine
+import com.novamusic.player.audio.WakeLockKind
 import com.novamusic.player.data.model.AudioFocusBehavior
 import com.novamusic.player.data.model.AudioOutputType
 import com.novamusic.player.data.model.AudioQualityMode
@@ -52,6 +55,7 @@ import com.novamusic.player.data.model.NotificationAppearance
 import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.preferences.AppSettings
+import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.wrapped.TrackedTrackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,6 +200,7 @@ class MusicService : MediaSessionService() {
                 if (songId != null && songId > 0L) {
                     recordRecentSessionSong(songId)
                 }
+                exoPlayer.setWakeMode(effectiveWakeMode(mediaItem))
                 val newSnapshot = mediaItem?.let { buildTrackedSnapshot(container, it) }
                 val autoOrRepeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
@@ -218,6 +223,17 @@ class MusicService : MediaSessionService() {
                     )
                 }
                 publishWidgetSnapshotFromService(container, forceFullUpdate = false)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (isPromotingDeck) return
+                val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                Log.e(
+                    "NovaMusicService",
+                    "ExoPlayer background playback error code=${error.errorCodeName} uri=$currentUri msg=${error.message}",
+                    error
+                )
+                publishWidgetSnapshotFromService(container, forceIsPlaying = false, forceFullUpdate = true)
             }
 
             override fun onPositionDiscontinuity(
@@ -322,7 +338,7 @@ class MusicService : MediaSessionService() {
                 exoPlayer.pauseAtEndOfMediaItems = !settings.gaplessPlayback
                 val handleFocus = settings.audioFocusBehavior != AudioFocusBehavior.IGNORE_TRANSIENT
                 exoPlayer.setAudioAttributes(sharedAudioAttributes, handleFocus)
-                exoPlayer.setWakeMode(wakeModeFor(settings.audioQuality))
+                exoPlayer.setWakeMode(effectiveWakeMode(exoPlayer.currentMediaItem))
 
                 if (!settings.smoothTransitionsEnabled || settings.crossfadeSeconds <= 0) {
                     cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true)
@@ -427,6 +443,7 @@ class MusicService : MediaSessionService() {
                         val saved = container.preferencesRepository.getPlaybackPersistenceState()
                         val queueSongs = saved.queueSongIds.mapNotNull { byId[it] }
                             .ifEmpty { listOfNotNull(byId[saved.lastSongId]) }
+                            .filter { PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme) }
 
                         if (queueSongs.isEmpty()) {
                             future.setException(IllegalStateException("No saved playback queue"))
@@ -583,10 +600,16 @@ class MusicService : MediaSessionService() {
 
     private fun masterVolume(): Float = if (currentSettings.replayGainEnabled) 0.84f else 1.0f
 
+    private fun effectiveWakeMode(mediaItem: MediaItem?): Int =
+        when (PlaybackSourcePolicy.recommendedWakeLockForScheme(mediaItem?.localConfiguration?.uri?.scheme)) {
+            WakeLockKind.NETWORK -> C.WAKE_MODE_NETWORK
+            WakeLockKind.LOCAL -> C.WAKE_MODE_LOCAL
+        }
+
     private fun wakeModeFor(quality: AudioQualityMode): Int = when (quality) {
         AudioQualityMode.LOSSLESS_DIRECT -> C.WAKE_MODE_LOCAL
         AudioQualityMode.HIGH_RES -> C.WAKE_MODE_LOCAL
-        AudioQualityMode.BALANCED -> C.WAKE_MODE_NONE
+        AudioQualityMode.BALANCED -> C.WAKE_MODE_LOCAL
     }
 
     private fun buildSilenceConfig(settings: AppSettings = currentSettings): SmartSilenceConfig =
@@ -945,7 +968,7 @@ class MusicService : MediaSessionService() {
             // Configure promoted deck to assume full primary ownership.
             val handleFocus = currentSettings.audioFocusBehavior != AudioFocusBehavior.IGNORE_TRANSIENT
             incoming.setAudioAttributes(sharedAudioAttributes, handleFocus)
-            incoming.setWakeMode(wakeModeFor(currentSettings.audioQuality))
+            incoming.setWakeMode(effectiveWakeMode(incoming.currentMediaItem))
             incoming.pauseAtEndOfMediaItems = !currentSettings.gaplessPlayback
             incoming.volume = masterVolume()
             container.audioOutputManager.preferredAudioDeviceInfo.value?.let { preferred ->
@@ -1350,6 +1373,7 @@ class MusicService : MediaSessionService() {
         val queueSongs = saved.queueSongIds.mapNotNull { byId[it] }
             .ifEmpty { listOfNotNull(byId[saved.lastSongId]) }
             .ifEmpty { allSongs.take(100) }
+            .filter { PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme) }
 
         if (queueSongs.isEmpty()) return false
 
