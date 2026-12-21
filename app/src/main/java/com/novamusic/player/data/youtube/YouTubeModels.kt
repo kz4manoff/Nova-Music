@@ -17,6 +17,7 @@ const val YOUTUBE_PROVIDER_ID = "youtube"
 data class YouTubeConfig(
     val apiKey: String = "",
     val regionCode: String = "MA",
+    val restrictSearchRegion: Boolean = false,
     val androidPackageName: String? = null,
     val androidCertSha1: String? = null
 ) {
@@ -25,6 +26,13 @@ data class YouTubeConfig(
 
     val normalizedRegionCode: String
         get() = regionCode.trim().uppercase().takeIf { it.matches(Regex("^[A-Z]{2}$")) } ?: "MA"
+
+    /**
+     * Returns a regionCode filter for `search.list` ONLY when [restrictSearchRegion] is enabled.
+     * Defaults to null so diaspora and international releases from Moroccan artists aren't hidden.
+     */
+    val effectiveSearchRegionCode: String?
+        get() = if (restrictSearchRegion) normalizedRegionCode else null
 }
 
 enum class YouTubeCategory(
@@ -32,15 +40,15 @@ enum class YouTubeCategory(
     val searchQuery: String
 ) {
     ALL("All", ""),
-    MOROCCAN_RAP("Moroccan Rap", "rap marocain official music video"),
-    TRENDING("Trending", "official music video"),
-    NEW_MUSIC("New Music", "new music official video"),
-    HIP_HOP("Hip-Hop", "hip hop official music video"),
-    POP("Pop", "pop music official video"),
-    RNB("R&B", "rnb official music video"),
-    ELECTRONIC("Electronic", "electronic music official video"),
-    AFRO("Afro", "afrobeats official music video"),
-    INTERNATIONAL("International", "international hit music official video")
+    MOROCCAN_RAP("Moroccan Rap", "rap marocain"),
+    TRENDING("Trending", "music video"),
+    NEW_MUSIC("New Music", "new music"),
+    HIP_HOP("Hip-Hop", "hip hop music"),
+    POP("Pop", "pop music"),
+    RNB("R&B", "rnb music"),
+    ELECTRONIC("Electronic", "electronic music"),
+    AFRO("Afro", "afrobeats"),
+    INTERNATIONAL("International", "international music")
 }
 
 enum class YouTubeSearchOrder(val apiValue: String, val label: String) {
@@ -103,6 +111,40 @@ data class YouTubeVideoItem(
         get() = YouTubeUrlBuilder.embedUrl(videoId)
 
     /**
+     * Returns true only when [publishedAt] parses cleanly and falls within [maxAgeDays] of [nowEpochMs].
+     * Never fabricates missing dates (returns false if [publishedAt] is null or invalid).
+     */
+    fun isPublishedWithinDays(nowEpochMs: Long, maxAgeDays: Int): Boolean {
+        if (maxAgeDays < 0) return false
+        val publishedEpoch = YouTubeUrlBuilder.parsePublishedAtEpochMs(publishedAt) ?: return false
+        val ageMs = nowEpochMs - publishedEpoch
+        val maxAgeMs = maxAgeDays.toLong() * 86_400_000L
+        return ageMs >= -86_400_000L && ageMs <= maxAgeMs
+    }
+
+    /**
+     * Merges two copies of the same [videoId], preserving the richest non-empty metadata fields.
+     */
+    fun mergeRichMetadata(other: YouTubeVideoItem): YouTubeVideoItem {
+        val mergedQueries = (matchedQueries + other.matchedQueries).distinct()
+        return copy(
+            title = if (title.isNotBlank() && title != "Untitled Video") title else other.title,
+            channelTitle = if (channelTitle.isNotBlank() && channelTitle != "YouTube") channelTitle else other.channelTitle,
+            channelId = channelId.ifBlank { other.channelId },
+            thumbnailUrl = thumbnailUrl ?: other.thumbnailUrl,
+            publishedAt = publishedAt?.takeIf { it.isNotBlank() } ?: other.publishedAt?.takeIf { it.isNotBlank() },
+            durationMs = maxOf(durationMs, other.durationMs),
+            viewCount = maxOf(viewCount, other.viewCount),
+            description = if (description.length >= other.description.length) description else other.description,
+            categoryId = categoryId.ifBlank { other.categoryId },
+            kind = kind.ifBlank { other.kind },
+            liveBroadcastContent = if (liveBroadcastContent != "none") liveBroadcastContent else other.liveBroadcastContent,
+            matchedQueries = mergedQueries,
+            relevanceScore = maxOf(relevanceScore, other.relevanceScore)
+        )
+    }
+
+    /**
      * Converts to [DiscoverTrack] strictly for NOVA MUSIC playlist/favorites metadata persistence.
      * [streamUrl] and [downloadUrl] are intentionally null and [isDownloadAllowed] is false
      * so YouTube videos are NEVER passed to Media3 ExoPlayer or downloaded unofficially.
@@ -139,7 +181,47 @@ data class YouTubeSearchPage(
 ) {
     val hasMore: Boolean
         get() = !nextPageToken.isNullOrBlank()
+
+    /**
+     * Merges this page with [other], deduplicating by [YouTubeVideoItem.videoId] while keeping
+     * the richest metadata and clearing [nextPageToken] if it repeats to prevent pagination loops.
+     */
+    fun mergeWith(other: YouTubeSearchPage): YouTubeSearchPage {
+        val merged = LinkedHashMap<String, YouTubeVideoItem>(items.size + other.items.size)
+        for (item in items) {
+            val prev = merged[item.videoId]
+            merged[item.videoId] = if (prev == null) item else prev.mergeRichMetadata(item)
+        }
+        for (item in other.items) {
+            val prev = merged[item.videoId]
+            merged[item.videoId] = if (prev == null) item else prev.mergeRichMetadata(item)
+        }
+        val prevToken = nextPageToken?.trim()
+        val incomingToken = other.nextPageToken?.trim()?.takeIf { it.isNotBlank() }
+        val safeNextToken = if (incomingToken != null && incomingToken == prevToken) null else incomingToken
+        return YouTubeSearchPage(
+            items = merged.values.toList(),
+            nextPageToken = safeNextToken,
+            totalResults = maxOf(totalResults, other.totalResults),
+            fromCache = fromCache && other.fromCache
+        )
+    }
 }
+
+@Immutable
+data class YouTubeRegionComparison(
+    val query: String,
+    val regionCode: String,
+    val order: YouTubeSearchOrder,
+    val regionalItems: List<YouTubeVideoItem>,
+    val globalItems: List<YouTubeVideoItem>,
+    val mergedItems: List<YouTubeVideoItem>,
+    val regionalOnlyCount: Int,
+    val globalOnlyCount: Int,
+    val overlapCount: Int,
+    val regionalNextPageToken: String? = null,
+    val globalNextPageToken: String? = null
+)
 
 @Immutable
 data class YouTubeQueryPageCursor(
@@ -250,9 +332,24 @@ object YouTubeDurationParser {
 
 object YouTubeUrlBuilder {
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+    private val CHANNEL_ID_REGEX = Regex("^UC[A-Za-z0-9_-]{22}$")
 
     fun isValidVideoId(videoId: String?): Boolean =
         videoId != null && VIDEO_ID_REGEX.matches(videoId.trim())
+
+    fun isValidChannelId(channelId: String?): Boolean =
+        channelId != null && CHANNEL_ID_REGEX.matches(channelId.trim())
+
+    /** Converts a canonical `UC...` channel ID into its YouTube uploads playlist ID (`UU...`). */
+    fun uploadsPlaylistIdFromChannelId(channelId: String?): String? {
+        val clean = channelId?.trim().orEmpty()
+        if (!isValidChannelId(clean)) return null
+        return "UU" + clean.substring(2)
+    }
+
+    /** Parses an ISO-8601 `publishedAt` timestamp into UTC epoch milliseconds, or null if absent/invalid. */
+    fun parsePublishedAtEpochMs(iso: String?): Long? =
+        YouTubeSearchEngine.parsePublishedAtMillis(iso)
 
     fun watchUrl(videoId: String): String {
         val clean = videoId.trim()

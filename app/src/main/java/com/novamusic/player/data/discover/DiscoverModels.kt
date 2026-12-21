@@ -135,7 +135,7 @@ data class DiscoverProviderInfo(
 )
 
 data class DiscoverProviderConfig(
-    val preferredProvider: String = "auto",
+    val preferredProvider: String = "none",
     val backendBaseUrl: String = "",
     val jamendoClientId: String = "",
     val audiusApiHost: String = DEFAULT_AUDIUS_HOST,

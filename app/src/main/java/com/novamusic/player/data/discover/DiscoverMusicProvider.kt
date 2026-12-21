@@ -374,12 +374,11 @@ class AndroidDiscoverHttpClient(
 class UnconfiguredDiscoverProvider(
     override val info: DiscoverProviderInfo = DiscoverProviderInfo(
         id = "unconfigured",
-        displayName = "No Provider Configured",
-        attributionText = "Configure a legitimate music provider to enable streaming.",
-        requiresUserApiKey = true,
+        displayName = "Optional Providers Disabled",
+        attributionText = "YouTube Data API v3 is the active music discovery provider.",
+        requiresUserApiKey = false,
         isConfigured = false,
-        setupInstructions = "Set NOVA_DISCOVER_BACKEND_URL (recommended), NOVA_JAMENDO_CLIENT_ID, " +
-            "or NOVA_DISCOVER_PROVIDER=audius in Gradle properties or environment variables."
+        setupInstructions = "Optional non-YouTube providers are disabled by default. Use the YouTube tab for music discovery."
     )
 ) : DiscoverMusicProvider {
 

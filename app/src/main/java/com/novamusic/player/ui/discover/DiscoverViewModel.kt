@@ -99,7 +99,8 @@ class DiscoverViewModel(
     private val _uiState = MutableStateFlow(
         DiscoverUiState(
             providerInfo = discoverRepository.provider.info,
-            providerStatuses = discoverRepository.getProviderStatuses(emptySet())
+            disabledProviderIds = PreferencesRepository.DEFAULT_DISABLED_DISCOVER_PROVIDERS,
+            providerStatuses = discoverRepository.getProviderStatuses(PreferencesRepository.DEFAULT_DISABLED_DISCOVER_PROVIDERS)
         )
     )
     val uiState: StateFlow<DiscoverUiState> = _uiState.asStateFlow()
@@ -161,7 +162,9 @@ class DiscoverViewModel(
                 }
             }
         }
-        loadFeed(forceRefresh = false)
+        if (discoverRepository.provider.info.isConfigured) {
+            loadFeed(forceRefresh = false)
+        }
     }
 
     fun selectTab(tab: DiscoverTab) {

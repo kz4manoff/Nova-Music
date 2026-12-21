@@ -416,4 +416,44 @@ class YouTubeSearchEngineTest {
         assertTrue(res.partialWarning?.contains("quota", ignoreCase = true) == true)
         assertNull(res.newReleasesNextPageToken)
     }
+
+    @Test
+    fun repository_isolatesRegionalAndGlobalCacheAndRejectsInvalidChannelId() = runBlocking {
+        val searchCalls = CopyOnWriteArrayList<String>()
+        val fakeClient = object : DiscoverHttpClient {
+            override fun isNetworkAvailable(): Boolean = true
+            override suspend fun getJson(url: String, headers: Map<String, String>): String = getResponse(url, headers).body
+            override suspend fun getResponse(url: String, headers: Map<String, String>): DiscoverHttpResponse {
+                if (url.contains("/search?")) {
+                    searchCalls.add(url)
+                    val vid = if (url.contains("regionCode=MA")) "RegOnlyVid1" else "GlobOnlyVd1"
+                    return DiscoverHttpResponse(
+                        200,
+                        """{"items":[{"id":{"kind":"youtube#video","videoId":"$vid"},"snippet":{"title":"Artist - New Track","channelTitle":"Artist","publishedAt":"2026-12-19T12:00:00Z"}}]}"""
+                    )
+                }
+                return DiscoverHttpResponse(200, """{"items":[]}""")
+            }
+            override suspend fun downloadFile(url: String, destinationFile: File, headers: Map<String, String>, onProgress: (Long, Long) -> Unit): DownloadedFileInfo = error("Unused")
+        }
+
+        val api = YouTubeApiService(fakeClient) { YouTubeConfig(apiKey = "TEST_KEY", regionCode = "MA") }
+        val repo = YouTubeRepository(apiService = api, clockMs = { nowMs })
+
+        val comp = repo.compareRegionalVsGlobalSearch("Draganov", order = YouTubeSearchOrder.DATE).getOrThrow()
+        assertEquals(2, searchCalls.size)
+        assertEquals(1, comp.regionalOnlyCount)
+        assertEquals(1, comp.globalOnlyCount)
+        assertEquals(0, comp.overlapCount)
+
+        // Second call hits cache without extra network requests
+        val cachedComp = repo.compareRegionalVsGlobalSearch("Draganov", order = YouTubeSearchOrder.DATE).getOrThrow()
+        assertEquals(2, searchCalls.size)
+        assertEquals(2, cachedComp.mergedItems.size)
+
+        // Invalid channel ID rejected cleanly
+        val invalidUploads = repo.fetchChannelUploads("not-a-channel-id")
+        assertTrue(invalidUploads.isFailure)
+        assertTrue(invalidUploads.exceptionOrNull() is YouTubeException.BadRequest)
+    }
 }

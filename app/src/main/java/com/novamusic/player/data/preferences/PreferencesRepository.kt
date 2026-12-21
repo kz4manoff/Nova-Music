@@ -708,7 +708,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val disabledDiscoverProviders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
-        prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: emptySet()
+        prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: DEFAULT_DISABLED_DISCOVER_PROVIDERS
     }
 
     suspend fun addDiscoverRecentSearch(query: String, maxItems: Int = 10) {
@@ -752,7 +752,7 @@ class PreferencesRepository(private val context: Context) {
         val key = providerId.lowercase().trim()
         if (key.isEmpty()) return
         context.dataStore.edit { prefs ->
-            val disabled = (prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: emptySet()).toMutableSet()
+            val disabled = (prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: DEFAULT_DISABLED_DISCOVER_PROVIDERS).toMutableSet()
             if (enabled) {
                 disabled.remove(key)
             } else {
@@ -817,5 +817,17 @@ class PreferencesRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        /** Non-YouTube providers are optional and disabled by default so only YouTube Data API v3 is active. */
+        val DEFAULT_DISABLED_DISCOVER_PROVIDERS: Set<String> = setOf(
+            "audius",
+            "jamendo",
+            "soundcloud",
+            "audiomack",
+            "spotify",
+            "nova_backend"
+        )
     }
 }

@@ -235,7 +235,7 @@ class DiscoverProviderRegistry(
             supportsAudioStreaming = supportsAudioStreaming,
             supportsDownloads = supportsDownloads,
             requiresApproval = requiresApproval,
-            setupInstructions = setupInstructions,
+            setupInstructions = if (isEnabled) setupInstructions else null,
             lastError = getLastError(id)
         )
     }

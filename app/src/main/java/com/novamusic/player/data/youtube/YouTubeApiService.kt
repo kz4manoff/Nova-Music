@@ -50,8 +50,10 @@ class YouTubeApiService(
         maxResults: Int = 15,
         pageToken: String? = null,
         order: YouTubeSearchOrder = YouTubeSearchOrder.RELEVANCE,
-        regionCode: String? = configProvider().normalizedRegionCode,
-        publishedAfterIso: String? = null
+        regionCode: String? = configProvider().effectiveSearchRegionCode,
+        publishedAfterIso: String? = null,
+        videoCategoryId: String? = null,
+        videoEmbeddableOnly: Boolean = false
     ): YouTubeSearchPage {
         val cfg = requireConfig()
         val cleanQuery = query.trim()
@@ -62,14 +64,18 @@ class YouTubeApiService(
         val params = linkedMapOf(
             "part" to "snippet",
             "type" to "video",
-            "videoCategoryId" to MUSIC_CATEGORY_ID,
-            "videoEmbeddable" to "true",
             "safeSearch" to "none",
             "order" to order.apiValue,
             "maxResults" to safeMax.toString(),
             "q" to cleanQuery,
             "key" to cfg.apiKey.trim()
         )
+        if (!videoCategoryId.isNullOrBlank()) {
+            params["videoCategoryId"] = videoCategoryId.trim()
+        }
+        if (videoEmbeddableOnly) {
+            params["videoEmbeddable"] = "true"
+        }
         if (!pageToken.isNullOrBlank()) {
             params["pageToken"] = pageToken.trim()
         }
@@ -82,8 +88,55 @@ class YouTubeApiService(
 
         val response = executeGet("$BASE_URL/search", params, cfg)
         val page = parseSearchResponse(response.body)
+        return enrichPageWithDetails(page)
+    }
 
-        // Enrich durations and view counts with a single batched videos.list call (1 quota unit).
+    /** Resolves a channel's canonical uploads playlist ID via `channels.list` (1 quota unit). */
+    suspend fun fetchUploadsPlaylistId(channelId: String): String? {
+        val cleanChannelId = channelId.trim()
+        if (!YouTubeUrlBuilder.isValidChannelId(cleanChannelId)) return null
+        val cfg = requireConfig()
+        val params = linkedMapOf(
+            "part" to "contentDetails",
+            "id" to cleanChannelId,
+            "key" to cfg.apiKey.trim()
+        )
+        val response = executeGet("$BASE_URL/channels", params, cfg)
+        return parseUploadsPlaylistId(response.body)
+            ?: YouTubeUrlBuilder.uploadsPlaylistIdFromChannelId(cleanChannelId)
+    }
+
+    /** Fetches chronological uploads from a channel's uploads playlist via `playlistItems.list` (1 quota unit). */
+    suspend fun fetchChannelUploads(
+        channelId: String,
+        maxResults: Int = 15,
+        pageToken: String? = null
+    ): YouTubeSearchPage {
+        val cleanChannelId = channelId.trim()
+        if (!YouTubeUrlBuilder.isValidChannelId(cleanChannelId)) {
+            throw YouTubeException.BadRequest("Invalid YouTube channel ID.")
+        }
+        val cfg = requireConfig()
+        val uploadsPlaylistId = fetchUploadsPlaylistId(cleanChannelId)
+            ?: YouTubeUrlBuilder.uploadsPlaylistIdFromChannelId(cleanChannelId)
+            ?: return YouTubeSearchPage(items = emptyList())
+        val safeMax = maxResults.coerceIn(1, 50)
+        val params = linkedMapOf(
+            "part" to "snippet,contentDetails",
+            "playlistId" to uploadsPlaylistId,
+            "maxResults" to safeMax.toString(),
+            "key" to cfg.apiKey.trim()
+        )
+        if (!pageToken.isNullOrBlank()) {
+            params["pageToken"] = pageToken.trim()
+        }
+        val response = executeGet("$BASE_URL/playlistItems", params, cfg)
+        val page = parsePlaylistItemsResponse(response.body)
+        return enrichPageWithDetails(page)
+    }
+
+    private suspend fun enrichPageWithDetails(page: YouTubeSearchPage): YouTubeSearchPage {
+        // Enrich durations, view counts, category, and publishedAt with a single batched videos.list call (1 quota unit).
         val ids = page.items.map { it.videoId }.distinct()
         if (ids.isEmpty()) return page
         val detailsMap = runCatching { fetchVideoDetails(ids) }.getOrDefault(emptyMap())
@@ -96,6 +149,7 @@ class YouTubeApiService(
                     durationMs = details.durationMs.takeIf { it > 0L } ?: item.durationMs,
                     viewCount = details.viewCount.takeIf { it > 0L } ?: item.viewCount,
                     thumbnailUrl = item.thumbnailUrl ?: details.thumbnailUrl,
+                    publishedAt = details.publishedAt?.takeIf { it.isNotBlank() } ?: item.publishedAt,
                     categoryId = details.categoryId.ifBlank { item.categoryId },
                     liveBroadcastContent = details.liveBroadcastContent.takeIf { it.isNotBlank() } ?: item.liveBroadcastContent,
                     description = item.description.ifBlank { details.description.orEmpty() }
@@ -174,7 +228,8 @@ class YouTubeApiService(
         val thumbnailUrl: String?,
         val categoryId: String = "",
         val liveBroadcastContent: String = "none",
-        val description: String? = null
+        val description: String? = null,
+        val publishedAt: String? = null
     )
 
     companion object {
@@ -294,6 +349,7 @@ class YouTubeApiService(
                 val thumb = extractBestThumbnail(snippet?.optJSONObject("thumbnails"), videoId)
                 val categoryId = snippet?.safeOptString("categoryId")?.trim().orEmpty()
                 val liveBroadcastContent = snippet?.safeOptString("liveBroadcastContent", "none")?.trim()?.ifBlank { "none" } ?: "none"
+                val publishedAt = snippet?.safeOptString("publishedAt")?.trim()?.takeIf { it.isNotBlank() }
                 val description = snippet?.safeOptString("description")?.trim()?.takeIf { it.isNotBlank() }
                     ?.let { YouTubeUrlBuilder.decodeHtmlEntities(it) }
                 map[videoId] = VideoMetadataEnrichment(
@@ -302,10 +358,72 @@ class YouTubeApiService(
                     thumbnailUrl = thumb,
                     categoryId = categoryId,
                     liveBroadcastContent = liveBroadcastContent,
-                    description = description
+                    description = description,
+                    publishedAt = publishedAt
                 )
             }
             return map
+        }
+
+        fun parseUploadsPlaylistId(rawJson: String): String? {
+            val root = JSONObject(rawJson)
+            val itemsArray = root.optJSONArray("items") ?: return null
+            if (itemsArray.length() == 0) return null
+            val first = itemsArray.optJSONObject(0) ?: return null
+            return first.optJSONObject("contentDetails")
+                ?.optJSONObject("relatedPlaylists")
+                ?.safeOptString("uploads")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }
+
+        fun parsePlaylistItemsResponse(rawJson: String): YouTubeSearchPage {
+            val root = JSONObject(rawJson)
+            val nextPageToken = root.safeOptString("nextPageToken").takeIf { it.isNotBlank() }
+            val pageInfo = root.optJSONObject("pageInfo")
+            val totalResults = pageInfo?.optInt("totalResults", 0) ?: 0
+            val itemsArray = root.optJSONArray("items")
+            val items = mutableListOf<YouTubeVideoItem>()
+            if (itemsArray != null) {
+                for (i in 0 until itemsArray.length()) {
+                    val obj = itemsArray.optJSONObject(i) ?: continue
+                    val snippet = obj.optJSONObject("snippet") ?: continue
+                    val contentDetails = obj.optJSONObject("contentDetails")
+                    val rawTitle = snippet.safeOptString("title").trim()
+                    if (rawTitle.equals("Deleted video", ignoreCase = true) ||
+                        rawTitle.equals("Private video", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    val videoId = contentDetails?.safeOptString("videoId")?.trim().orEmpty()
+                        .ifBlank { snippet.optJSONObject("resourceId")?.safeOptString("videoId")?.trim().orEmpty() }
+                    if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
+                    val channelTitle = snippet.safeOptString("videoOwnerChannelTitle").trim()
+                        .ifBlank { snippet.safeOptString("channelTitle").trim() }
+                    val channelId = snippet.safeOptString("videoOwnerChannelId").trim()
+                        .ifBlank { snippet.safeOptString("channelId").trim() }
+                    val publishedAt = contentDetails?.safeOptString("videoPublishedAt")?.trim()?.takeIf { it.isNotBlank() }
+                        ?: snippet.safeOptString("publishedAt").trim().takeIf { it.isNotBlank() }
+                    val description = snippet.safeOptString("description").trim()
+                    val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
+                    items.add(
+                        YouTubeVideoItem(
+                            videoId = videoId,
+                            title = YouTubeUrlBuilder.decodeHtmlEntities(rawTitle.ifBlank { "Untitled Video" }),
+                            channelTitle = YouTubeUrlBuilder.decodeHtmlEntities(channelTitle.ifBlank { "YouTube" }),
+                            channelId = channelId,
+                            thumbnailUrl = thumb,
+                            publishedAt = publishedAt,
+                            description = YouTubeUrlBuilder.decodeHtmlEntities(description)
+                        )
+                    )
+                }
+            }
+            return YouTubeSearchPage(
+                items = items.distinctBy { it.videoId },
+                nextPageToken = nextPageToken,
+                totalResults = totalResults
+            )
         }
 
         fun parseErrorResponse(httpCode: Int, rawBody: String): YouTubeException {

@@ -39,6 +39,8 @@ class YouTubeRepository(
     private val feedMutex = Mutex()
     private val searchCache = ConcurrentHashMap<String, CachedPage>()
     private val inFlightSearches = ConcurrentHashMap<String, CompletableDeferred<Result<YouTubeSearchPage>>>()
+    private val uploadsCache = ConcurrentHashMap<String, CachedPage>()
+    private val inFlightUploads = ConcurrentHashMap<String, CompletableDeferred<Result<YouTubeSearchPage>>>()
     private var cachedFeed: YouTubeFeed? = null
 
     private val _playbackRequest = MutableStateFlow<YouTubePlaybackRequest?>(null)
@@ -219,7 +221,8 @@ class YouTubeRepository(
         }
 
         val tokenKey = pageToken?.trim().orEmpty()
-        val cacheKey = "${effectiveQuery.lowercase()}|${order.apiValue}|$maxResults|$tokenKey"
+        val regionKey = apiService.config.effectiveSearchRegionCode.orEmpty()
+        val cacheKey = "${effectiveQuery.lowercase()}|${order.apiValue}|$regionKey||$maxResults|$tokenKey"
         val now = clockMs()
 
         if (!forceRefresh) {
@@ -239,8 +242,297 @@ class YouTubeRepository(
             pageToken = pageToken,
             maxResults = maxResults,
             applyRanking = true,
-            useTrendingChart = (category == YouTubeCategory.TRENDING && query.isBlank())
+            useTrendingChart = (category == YouTubeCategory.TRENDING && query.isBlank()),
+            regionCode = apiService.config.effectiveSearchRegionCode
         )
+    }
+
+    /**
+     * Complementary search combining a relevance query with fresh date-sorted uploads
+     * (and optionally comparing regional vs global date-sorted results so diaspora/global drops
+     * aren't missed). Preserves relevance results first, then appends unique fresh uploads
+     * sorted newest-first without discarding API-matched items.
+     */
+    suspend fun searchComplementary(
+        query: String,
+        category: YouTubeCategory = YouTubeCategory.ALL,
+        maxResults: Int = 15,
+        compareRegionalAndGlobal: Boolean = false,
+        forceRefresh: Boolean = false
+    ): Result<YouTubeSearchPage> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        val effectiveQuery = buildEffectiveQuery(query, category)
+        if (effectiveQuery.isBlank()) {
+            return@withContext Result.success(YouTubeSearchPage(items = emptyList()))
+        }
+        val region = apiService.config.normalizedRegionCode
+
+        coroutineScope {
+            val relevanceJob = async {
+                fetchCachedSubQuery(
+                    query = effectiveQuery,
+                    category = category,
+                    order = YouTubeSearchOrder.RELEVANCE,
+                    pageToken = null,
+                    maxResults = maxResults,
+                    forceRefresh = forceRefresh,
+                    useTrendingChart = false,
+                    regionCode = apiService.config.effectiveSearchRegionCode
+                )
+            }
+            val regionalDateJob = if (compareRegionalAndGlobal) {
+                async {
+                    fetchCachedSubQuery(
+                        query = effectiveQuery,
+                        category = category,
+                        order = YouTubeSearchOrder.DATE,
+                        pageToken = null,
+                        maxResults = maxResults,
+                        forceRefresh = forceRefresh,
+                        useTrendingChart = false,
+                        regionCode = region
+                    )
+                }
+            } else null
+
+            val globalDateJob = async {
+                fetchCachedSubQuery(
+                    query = effectiveQuery,
+                    category = category,
+                    order = YouTubeSearchOrder.DATE,
+                    pageToken = null,
+                    maxResults = maxResults,
+                    forceRefresh = forceRefresh,
+                    useTrendingChart = false,
+                    regionCode = if (compareRegionalAndGlobal) null else apiService.config.effectiveSearchRegionCode
+                )
+            }
+
+            val relevanceRes = relevanceJob.await()
+            val regionalDateRes = regionalDateJob?.await()
+            val globalDateRes = globalDateJob.await()
+
+            val relevancePage = relevanceRes.getOrNull()
+            val regionalDatePage = regionalDateRes?.getOrNull()
+            val globalDatePage = globalDateRes.getOrNull()
+
+            if (relevancePage == null && regionalDatePage == null && globalDatePage == null) {
+                val err = relevanceRes.exceptionOrNull()
+                    ?: globalDateRes.exceptionOrNull()
+                    ?: regionalDateRes?.exceptionOrNull()
+                    ?: YouTubeException.ApiError(500, null, "Unable to search YouTube right now.")
+                return@coroutineScope Result.failure(err)
+            }
+
+            val mergedById = LinkedHashMap<String, YouTubeVideoItem>()
+            relevancePage?.items.orEmpty().forEach { item ->
+                val prev = mergedById[item.videoId]
+                mergedById[item.videoId] = if (prev == null) item else prev.mergeRichMetadata(item)
+            }
+            val relevanceIds = mergedById.keys.toSet()
+
+            val freshCandidates = mutableListOf<YouTubeVideoItem>()
+            globalDatePage?.items.orEmpty().forEach { freshCandidates.add(it) }
+            regionalDatePage?.items.orEmpty().forEach { freshCandidates.add(it) }
+
+            val freshById = LinkedHashMap<String, YouTubeVideoItem>()
+            for (item in freshCandidates) {
+                if (item.videoId in relevanceIds) {
+                    mergedById[item.videoId] = mergedById[item.videoId]!!.mergeRichMetadata(item)
+                } else {
+                    val prev = freshById[item.videoId]
+                    freshById[item.videoId] = if (prev == null) item else prev.mergeRichMetadata(item)
+                }
+            }
+
+            val sortedFresh = freshById.values.sortedWith(
+                compareByDescending<YouTubeVideoItem> { YouTubeUrlBuilder.parsePublishedAtEpochMs(it.publishedAt) ?: 0L }
+                    .thenByDescending { it.viewCount }
+            )
+            val finalItems = mergedById.values.toList() + sortedFresh
+            val nextToken = relevancePage?.nextPageToken
+                ?: globalDatePage?.nextPageToken
+                ?: regionalDatePage?.nextPageToken
+            val allCached = listOfNotNull(relevancePage, globalDatePage, regionalDatePage).all { it.fromCache }
+
+            cacheMetadataInRoom(finalItems)
+            Result.success(
+                YouTubeSearchPage(
+                    items = finalItems,
+                    nextPageToken = nextToken,
+                    totalResults = maxOf(
+                        relevancePage?.totalResults ?: 0,
+                        globalDatePage?.totalResults ?: 0,
+                        regionalDatePage?.totalResults ?: 0
+                    ),
+                    fromCache = allCached
+                )
+            )
+        }
+    }
+
+    /**
+     * Compares regional (`regionCode` set) vs global (`regionCode` omitted) YouTube search results
+     * to surface global-only / diaspora drops alongside regional hits.
+     */
+    suspend fun compareRegionalVsGlobalSearch(
+        query: String,
+        category: YouTubeCategory = YouTubeCategory.ALL,
+        order: YouTubeSearchOrder = YouTubeSearchOrder.DATE,
+        maxResults: Int = 15,
+        regionCode: String = apiService.config.normalizedRegionCode,
+        forceRefresh: Boolean = false
+    ): Result<YouTubeRegionComparison> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        val effectiveQuery = buildEffectiveQuery(query, category)
+        val cleanRegion = regionCode.trim().uppercase().ifBlank { apiService.config.normalizedRegionCode }
+        if (effectiveQuery.isBlank()) {
+            return@withContext Result.success(
+                YouTubeRegionComparison(
+                    query = query,
+                    regionCode = cleanRegion,
+                    order = order,
+                    regionalItems = emptyList(),
+                    globalItems = emptyList(),
+                    mergedItems = emptyList(),
+                    regionalOnlyCount = 0,
+                    globalOnlyCount = 0,
+                    overlapCount = 0
+                )
+            )
+        }
+
+        coroutineScope {
+            val regionalJob = async {
+                fetchCachedSubQuery(
+                    query = effectiveQuery,
+                    category = category,
+                    order = order,
+                    pageToken = null,
+                    maxResults = maxResults,
+                    forceRefresh = forceRefresh,
+                    useTrendingChart = false,
+                    regionCode = cleanRegion
+                )
+            }
+            val globalJob = async {
+                fetchCachedSubQuery(
+                    query = effectiveQuery,
+                    category = category,
+                    order = order,
+                    pageToken = null,
+                    maxResults = maxResults,
+                    forceRefresh = forceRefresh,
+                    useTrendingChart = false,
+                    regionCode = null
+                )
+            }
+
+            val regionalRes = regionalJob.await()
+            val globalRes = globalJob.await()
+            val regionalPage = regionalRes.getOrNull()
+            val globalPage = globalRes.getOrNull()
+
+            if (regionalPage == null && globalPage == null) {
+                val err = globalRes.exceptionOrNull()
+                    ?: regionalRes.exceptionOrNull()
+                    ?: YouTubeException.ApiError(500, null, "Unable to compare regional and global search.")
+                return@coroutineScope Result.failure(err)
+            }
+
+            val regionalItems = regionalPage?.items.orEmpty()
+            val globalItems = globalPage?.items.orEmpty()
+            val regionalIds = regionalItems.map { it.videoId }.toSet()
+            val globalIds = globalItems.map { it.videoId }.toSet()
+
+            val mergedMap = LinkedHashMap<String, YouTubeVideoItem>()
+            (globalItems + regionalItems).forEach { item ->
+                val prev = mergedMap[item.videoId]
+                mergedMap[item.videoId] = if (prev == null) item else prev.mergeRichMetadata(item)
+            }
+            val mergedItems = when (order) {
+                YouTubeSearchOrder.DATE -> mergedMap.values.sortedWith(
+                    compareByDescending<YouTubeVideoItem> { YouTubeUrlBuilder.parsePublishedAtEpochMs(it.publishedAt) ?: 0L }
+                        .thenByDescending { it.viewCount }
+                )
+                YouTubeSearchOrder.VIEW_COUNT -> mergedMap.values.sortedByDescending { it.viewCount }
+                YouTubeSearchOrder.RELEVANCE -> mergedMap.values.toList()
+            }
+
+            cacheMetadataInRoom(mergedItems)
+            Result.success(
+                YouTubeRegionComparison(
+                    query = query,
+                    regionCode = cleanRegion,
+                    order = order,
+                    regionalItems = regionalItems,
+                    globalItems = globalItems,
+                    mergedItems = mergedItems,
+                    regionalOnlyCount = (regionalIds - globalIds).size,
+                    globalOnlyCount = (globalIds - regionalIds).size,
+                    overlapCount = (regionalIds intersect globalIds).size,
+                    regionalNextPageToken = regionalPage?.nextPageToken,
+                    globalNextPageToken = globalPage?.nextPageToken
+                )
+            )
+        }
+    }
+
+    /**
+     * Fetches chronological uploads from a channel's official uploads playlist with caching
+     * and in-flight request deduplication to conserve YouTube API quota.
+     */
+    suspend fun fetchChannelUploads(
+        channelId: String,
+        maxResults: Int = 15,
+        pageToken: String? = null,
+        forceRefresh: Boolean = false
+    ): Result<YouTubeSearchPage> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        val cleanChannelId = channelId.trim()
+        if (!YouTubeUrlBuilder.isValidChannelId(cleanChannelId)) {
+            return@withContext Result.failure(YouTubeException.BadRequest("Invalid YouTube channel ID."))
+        }
+        val tokenKey = pageToken?.trim().orEmpty()
+        val cacheKey = "uploads|$cleanChannelId|$maxResults|$tokenKey"
+        val now = clockMs()
+
+        if (!forceRefresh) {
+            uploadsCache[cacheKey]?.let { entry ->
+                if ((now - entry.savedAtMs) < SEARCH_CACHE_TTL_MS) {
+                    return@withContext Result.success(entry.page.copy(fromCache = true))
+                }
+            }
+        }
+
+        val newDeferred = CompletableDeferred<Result<YouTubeSearchPage>>()
+        val existingDeferred = inFlightUploads.putIfAbsent(cacheKey, newDeferred)
+        if (existingDeferred != null) {
+            return@withContext existingDeferred.await()
+        }
+
+        try {
+            val result = runCatching {
+                val page = apiService.fetchChannelUploads(
+                    channelId = cleanChannelId,
+                    maxResults = maxResults,
+                    pageToken = pageToken
+                )
+                uploadsCache[cacheKey] = CachedPage(savedAtMs = clockMs(), page = page)
+                cacheMetadataInRoom(page.items)
+                page
+            }
+            newDeferred.complete(result)
+            result
+        } finally {
+            inFlightUploads.remove(cacheKey, newDeferred)
+        }
     }
 
     /**
@@ -532,10 +824,13 @@ class YouTubeRepository(
         pageToken: String?,
         maxResults: Int,
         forceRefresh: Boolean,
-        useTrendingChart: Boolean
+        useTrendingChart: Boolean,
+        regionCode: String? = apiService.config.effectiveSearchRegionCode,
+        publishedAfterIso: String? = null
     ): Result<YouTubeSearchPage> {
         val tokenKey = pageToken?.trim().orEmpty()
-        val cacheKey = "${query.lowercase()}|${order.apiValue}|$maxResults|$tokenKey"
+        val regionKey = regionCode?.trim()?.uppercase().orEmpty()
+        val cacheKey = "${query.lowercase()}|${order.apiValue}|$regionKey|${publishedAfterIso.orEmpty()}|$maxResults|$tokenKey"
         val now = clockMs()
         if (!forceRefresh) {
             searchCache[cacheKey]?.let { entry ->
@@ -553,7 +848,9 @@ class YouTubeRepository(
             pageToken = pageToken,
             maxResults = maxResults,
             applyRanking = false,
-            useTrendingChart = useTrendingChart
+            useTrendingChart = useTrendingChart,
+            regionCode = regionCode,
+            publishedAfterIso = publishedAfterIso
         )
     }
 
@@ -566,7 +863,9 @@ class YouTubeRepository(
         pageToken: String?,
         maxResults: Int,
         applyRanking: Boolean,
-        useTrendingChart: Boolean
+        useTrendingChart: Boolean,
+        regionCode: String? = apiService.config.effectiveSearchRegionCode,
+        publishedAfterIso: String? = null
     ): Result<YouTubeSearchPage> {
         // Deduplicate concurrent identical requests so we never spend double quota (200 units instead of 100).
         val newDeferred = CompletableDeferred<Result<YouTubeSearchPage>>()
@@ -588,7 +887,9 @@ class YouTubeRepository(
                         query = query,
                         maxResults = maxResults,
                         pageToken = pageToken,
-                        order = order
+                        order = order,
+                        regionCode = regionCode,
+                        publishedAfterIso = publishedAfterIso
                     )
                 }
                 val finalPage = if (applyRanking) {

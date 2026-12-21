@@ -38,11 +38,11 @@ val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
 
 val resolvedVersionCode = (findProperty("NOVA_VERSION_CODE") as String?)?.toIntOrNull()
     ?: System.getenv("NOVA_VERSION_CODE")?.toIntOrNull()
-    ?: 32
+    ?: 33
 
 val resolvedVersionName = (findProperty("NOVA_VERSION_NAME") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.3.2"
+    ?: "1.3.3"
 
 val resolvedUpdateConfigUrl = (findProperty("NOVA_UPDATE_CONFIG_URL") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_UPDATE_CONFIG_URL")?.takeIf { it.isNotBlank() }
@@ -58,7 +58,7 @@ val resolvedBroadcastClientKey = System.getenv("NOVA_BROADCAST_CLIENT_KEY")?.tak
 
 val resolvedDiscoverProvider = System.getenv("NOVA_DISCOVER_PROVIDER")?.takeIf { it.isNotBlank() }?.trim()
     ?: (findProperty("NOVA_DISCOVER_PROVIDER") as String?)?.takeIf { it.isNotBlank() }?.trim()
-    ?: "auto"
+    ?: "none"
 
 val resolvedDiscoverBackendUrl = System.getenv("NOVA_DISCOVER_BACKEND_URL")?.takeIf { it.isNotBlank() }?.trim()
     ?: (findProperty("NOVA_DISCOVER_BACKEND_URL") as String?)?.takeIf { it.isNotBlank() }?.trim()

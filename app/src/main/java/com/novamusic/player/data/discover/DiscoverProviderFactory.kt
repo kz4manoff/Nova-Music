@@ -10,7 +10,7 @@ object DiscoverProviderFactory {
         config: DiscoverProviderConfig,
         httpClient: DiscoverHttpClient
     ): DiscoverMusicProvider {
-        val mode = config.preferredProvider.trim().lowercase().ifBlank { "auto" }
+        val mode = config.preferredProvider.trim().lowercase().ifBlank { "none" }
         return when (mode) {
             "none", "disabled" -> UnconfiguredDiscoverProvider()
             "backend" -> {
