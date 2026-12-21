@@ -67,6 +67,7 @@ import com.novamusic.player.ui.components.LiquidGlassSearchBar
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.theme.LocalNovaColors
+import com.novamusic.player.data.youtube.YouTubeVideoItem
 import com.novamusic.player.ui.youtube.YouTubeDiscoverContent
 import com.novamusic.player.ui.youtube.YouTubeSearchScreen
 import com.novamusic.player.ui.youtube.YouTubeViewModel
@@ -77,7 +78,8 @@ fun DiscoverScreen(
     viewModel: DiscoverViewModel,
     youTubeViewModel: YouTubeViewModel,
     onOpenSettings: () -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onPlayDiscoverTrack: ((YouTubeVideoItem, List<YouTubeVideoItem>) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val ytState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
@@ -155,7 +157,13 @@ fun DiscoverScreen(
                     onSelectCategory = { youTubeViewModel.selectCategory(it) },
                     onSelectArtistSuggestion = { youTubeViewModel.searchArtistSuggestion(it) },
                     onRetryFeed = { youTubeViewModel.loadDiscoverFeed(forceRefresh = true) },
-                    onPlayVideo = { item, queue -> youTubeViewModel.playVideo(item, queue) },
+                    onPlayVideo = { item, queue ->
+                        if (onPlayDiscoverTrack != null) {
+                            onPlayDiscoverTrack(item, queue)
+                        } else {
+                            youTubeViewModel.playVideo(item, queue)
+                        }
+                    },
                     onPlayNext = { youTubeViewModel.playNextInQueue(it) },
                     onAddToQueue = { youTubeViewModel.addToQueue(it) },
                     onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
@@ -244,7 +252,13 @@ fun DiscoverScreen(
                 onSuggestionClick = { youTubeViewModel.searchArtistSuggestion(it) },
                 onLoadMore = youTubeViewModel::loadMoreSearchResults,
                 onRetry = { youTubeViewModel.submitSearch(forceRefresh = true) },
-                onPlay = { item, queue -> youTubeViewModel.playVideo(item, queue) },
+                onPlay = { item, queue ->
+                    if (onPlayDiscoverTrack != null) {
+                        onPlayDiscoverTrack(item, queue)
+                    } else {
+                        youTubeViewModel.playVideo(item, queue)
+                    }
+                },
                 onPlayNext = { youTubeViewModel.playNextInQueue(it) },
                 onAddToQueue = { youTubeViewModel.addToQueue(it) },
                 onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },

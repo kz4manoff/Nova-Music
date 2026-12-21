@@ -11,6 +11,7 @@ import com.novamusic.player.audio.AudioOutputManager
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
 import com.novamusic.player.audio.LyricsParser
+import com.novamusic.player.audio.TrackAudioQuery
 import com.novamusic.player.data.model.ArtworkStyle
 import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioRoutingUiState
@@ -22,6 +23,7 @@ import com.novamusic.player.data.model.PlaylistWithSongs
 import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.data.youtube.YouTubeVideoItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -113,6 +115,20 @@ class PlayerViewModel(
     fun moveQueueItem(from: Int, to: Int) = playerManager.moveQueueItem(from, to)
     fun playNext(song: Song) = playerManager.playNext(song)
     fun addToQueue(song: Song) = playerManager.addToQueue(song)
+    fun playDiscoverItem(item: YouTubeVideoItem) =
+        playerManager.playDiscoverTrack(TrackAudioQuery.fromYouTube(item))
+    fun retryCurrentStream() = playerManager.retryCurrentStream()
+
+    fun openExternalWatchUrl(context: Context, url: String) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
 
     fun shareSong(context: Context, song: Song) {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {

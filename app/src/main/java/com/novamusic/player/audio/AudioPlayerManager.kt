@@ -2,6 +2,7 @@ package com.novamusic.player.audio
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import androidx.core.os.bundleOf
 import androidx.media3.common.MediaItem
@@ -14,6 +15,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.novamusic.player.data.discover.DiscoverIdMapper
 import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.SleepTimerState
@@ -55,6 +57,8 @@ class AudioPlayerManager(
     private var mediaController: MediaController? = null
     private var positionJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var streamResolutionJob: Job? = null
+    private var lastDiscoverQuery: TrackAudioQuery? = null
     private var lastRecordedSongId: Long = -1L
     private var hasRestoredSession = false
     private var pendingPlaybackAction: (() -> Unit)? = null
@@ -65,6 +69,9 @@ class AudioPlayerManager(
     private var widgetCoordinator: NovaWidgetCoordinator? = null
 
     @Volatile
+    private var audioSourceResolver: OnlineAudioSourceResolver? = null
+
+    @Volatile
     private var youTubePlaybackHandler: ((Song, List<Song>) -> Unit)? = null
 
     @Volatile
@@ -72,6 +79,10 @@ class AudioPlayerManager(
 
     fun bindWidgetCoordinator(coordinator: NovaWidgetCoordinator) {
         widgetCoordinator = coordinator
+    }
+
+    fun bindAudioSourceResolver(resolver: OnlineAudioSourceResolver) {
+        audioSourceResolver = resolver
     }
 
     fun bindYouTubeHandlers(
@@ -120,7 +131,10 @@ class AudioPlayerManager(
             syncStateFromController()
             if (isPlaying) {
                 consecutiveErrors = 0
-                _playerState.value = _playerState.value.copy(playbackError = null)
+                _playerState.value = _playerState.value.copy(
+                    playbackError = null,
+                    isReconnecting = false
+                )
                 startPositionTicker()
             } else {
                 stopPositionTicker()
@@ -153,7 +167,10 @@ class AudioPlayerManager(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrors = 0
-                _playerState.value = _playerState.value.copy(playbackError = null)
+                _playerState.value = _playerState.value.copy(
+                    playbackError = null,
+                    isReconnecting = false
+                )
             } else if (playbackState == Player.STATE_ENDED &&
                 currentSettings.autoplayEnabled &&
                 mediaController?.repeatMode == Player.REPEAT_MODE_OFF
@@ -214,18 +231,22 @@ class AudioPlayerManager(
         override fun onPlayerError(error: PlaybackException) {
             val currentSong = _playerState.value.currentSong
             val isRemote = currentSong?.isOnline == true && currentSong.isDownloaded.not()
-            val message = if (isRemote) {
-                "Unable to stream track. Check your connection or try another song."
-            } else {
-                error.localizedMessage ?: "Unable to play this audio file"
+            val recoverableIo = isRemote && StreamingRetryPolicy.isRecoverableIoError(error.errorCode)
+            val message = when {
+                recoverableIo -> "Connection interrupted. Reconnecting automatically..."
+                isRemote -> "Unable to stream track. Check your connection or tap Retry."
+                else -> error.localizedMessage ?: "Unable to play this audio file"
             }
             _playerState.value = _playerState.value.copy(
                 playbackError = message,
-                isBuffering = false
+                isReconnecting = recoverableIo,
+                isBuffering = recoverableIo
             )
             val controller = mediaController ?: return
             if (isRemote) {
-                controller.pause()
+                if (!recoverableIo) {
+                    controller.pause()
+                }
                 syncStateFromController()
                 return
             }
@@ -328,6 +349,138 @@ class AudioPlayerManager(
         syncStateFromController()
     }
 
+    /**
+     * Opens a discovered track directly inside the Spotify-style audio player and attempts
+     * to resolve a legitimate, DRM-free direct HTTPS audio stream via [OnlineAudioSourceResolver].
+     *
+     * Never extracts YouTube audio, never invents MP3 URLs, and never fakes playback.
+     */
+    fun playDiscoverTrack(query: TrackAudioQuery) {
+        streamResolutionJob?.cancel()
+        lastDiscoverQuery = query
+        pausePlayback()
+
+        val previewId = DiscoverIdMapper.stableTrackId(query.sourceProviderId, query.externalId)
+        val parsed = AudioMatchScorer.parseQuery(query.title, query.artist)
+        val previewSong = Song(
+            id = previewId,
+            title = parsed.cleanTitle.ifBlank { query.title.ifBlank { "Untitled Track" } },
+            artist = parsed.cleanArtist.ifBlank { query.artist.ifBlank { "Unknown Artist" } },
+            artistId = DiscoverIdMapper.stableTrackId("${query.sourceProviderId}_artist", parsed.cleanArtist),
+            album = "Discover",
+            albumId = DiscoverIdMapper.stableTrackId("${query.sourceProviderId}_album", "discover"),
+            durationMs = query.durationMs.coerceAtLeast(0L),
+            uri = Uri.EMPTY,
+            artworkUri = query.artworkUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) } ?: Uri.EMPTY,
+            path = "",
+            folderPath = "online://${query.sourceProviderId}",
+            folderName = "Discover",
+            mimeType = "audio/mpeg",
+            sizeBytes = 0L,
+            dateAddedSec = 0L,
+            trackNumber = 0,
+            year = 0,
+            genre = "Music",
+            isOnline = true,
+            sourceProvider = query.sourceProviderId,
+            externalId = query.externalId,
+            isDownloadAllowed = false,
+            isDownloaded = false
+        )
+
+        _playerState.value = _playerState.value.copy(
+            currentSong = previewSong,
+            queue = listOf(previewSong),
+            currentQueueIndex = 0,
+            isPlaying = false,
+            isBuffering = true,
+            isResolvingStream = true,
+            isReconnecting = false,
+            positionMs = 0L,
+            durationMs = query.durationMs.coerceAtLeast(0L),
+            playbackError = null,
+            streamProviderLabel = null,
+            streamUnavailableReason = null,
+            missingStreamCredentials = emptyList(),
+            externalWatchUrl = query.externalWatchUrl
+        )
+
+        val resolver = audioSourceResolver
+        if (resolver == null) {
+            _playerState.value = _playerState.value.copy(
+                isResolvingStream = false,
+                isBuffering = false,
+                streamUnavailableReason = "No licensed online audio source resolver is configured.",
+                missingStreamCredentials = listOf("Audius (public DRM-free API)", "Jamendo (NOVA_JAMENDO_CLIENT_ID)"),
+                externalWatchUrl = query.externalWatchUrl
+            )
+            return
+        }
+
+        streamResolutionJob = scope.launch {
+            val result = withContext(Dispatchers.IO) { resolver.resolve(query) }
+            when (result) {
+                is AudioSourceResolution.PlayableStream -> {
+                    val mergedSong = if (result.song.artworkUri == Uri.EMPTY && previewSong.artworkUri != Uri.EMPTY) {
+                        result.song.copy(artworkUri = previewSong.artworkUri)
+                    } else {
+                        result.song
+                    }
+                    playSong(mergedSong, listOf(mergedSong))
+                    _playerState.value = _playerState.value.copy(
+                        isResolvingStream = false,
+                        isReconnecting = false,
+                        streamProviderLabel = result.providerDisplayName,
+                        streamUnavailableReason = null,
+                        missingStreamCredentials = emptyList(),
+                        externalWatchUrl = null
+                    )
+                }
+                is AudioSourceResolution.Unavailable -> {
+                    _playerState.value = _playerState.value.copy(
+                        isResolvingStream = false,
+                        isBuffering = false,
+                        isPlaying = false,
+                        isReconnecting = false,
+                        playbackError = null,
+                        streamProviderLabel = null,
+                        streamUnavailableReason = result.reason,
+                        missingStreamCredentials = result.missingCredentials.map { req ->
+                            if (req.requiresApproval) {
+                                "${req.displayName} — ${req.envOrPropertyName} (API approval required)"
+                            } else {
+                                "${req.displayName} — ${req.envOrPropertyName}"
+                            }
+                        },
+                        externalWatchUrl = result.externalWatchUrl
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryCurrentStream() {
+        val state = _playerState.value
+        val discoverQuery = lastDiscoverQuery
+        if (state.streamUnavailableReason != null && discoverQuery != null) {
+            playDiscoverTrack(discoverQuery)
+            return
+        }
+        val controller = mediaController ?: run {
+            connect()
+            return
+        }
+        if (controller.mediaItemCount > 0) {
+            _playerState.value = _playerState.value.copy(
+                playbackError = null,
+                isReconnecting = false,
+                isBuffering = true
+            )
+            controller.prepare()
+            controller.play()
+        }
+    }
+
     fun playSong(song: Song, queue: List<Song> = listOf(song)) {
         if (song.isYouTubeTrack) {
             pausePlayback()
@@ -339,6 +492,10 @@ class AudioPlayerManager(
                 playbackError = "This audio source is not supported for background playback."
             )
             return
+        }
+        streamResolutionJob?.cancel()
+        if (lastDiscoverQuery?.externalId != song.externalId) {
+            lastDiscoverQuery = null
         }
         val safeQueue = queue.filter {
             PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme)
@@ -361,7 +518,19 @@ class AudioPlayerManager(
         controller.play()
         recordRecentSessionSong(song.id)
         lastRecordedSongId = song.id
-        _playerState.value = _playerState.value.copy(playbackError = null)
+        _playerState.value = _playerState.value.copy(
+            playbackError = null,
+            isResolvingStream = false,
+            isReconnecting = false,
+            streamUnavailableReason = null,
+            missingStreamCredentials = emptyList(),
+            externalWatchUrl = null,
+            streamProviderLabel = if (song.isOnline && !song.isDownloaded) {
+                song.sourceProvider?.replaceFirstChar { it.uppercase() }
+            } else {
+                null
+            }
+        )
         scope.launch {
             repository.recordSongPlayed(song.id)
         }
@@ -692,6 +861,10 @@ class AudioPlayerManager(
     }
 
     private fun syncStateFromController() {
+        val currentState = _playerState.value
+        if (currentState.isResolvingStream || currentState.streamUnavailableReason != null) {
+            return
+        }
         val controller = mediaController ?: return
         val count = controller.mediaItemCount
         val queue = (0 until count).mapNotNull { idx ->
@@ -708,9 +881,9 @@ class AudioPlayerManager(
 
         val sessionMode = PlaybackMode.fromStorageKey(
             controller.sessionExtras.getString(PlaybackSessionContract.EXTRA_PLAYBACK_MODE)
-        ) ?: _playerState.value.playbackMode
+        ) ?: currentState.playbackMode
 
-        val updated = _playerState.value.copy(
+        val updated = currentState.copy(
             currentSong = currentSong,
             queue = queue,
             currentQueueIndex = currentIdx,

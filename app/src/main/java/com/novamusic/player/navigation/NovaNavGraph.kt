@@ -573,7 +573,12 @@ fun NovaMainAppShell(
                                     launchSingleTop = true
                                 }
                             },
-                            bottomContentPadding = miniPlayerHeight
+                            bottomContentPadding = miniPlayerHeight,
+                            onPlayDiscoverTrack = { item, _ ->
+                                youTubeViewModel.dismissPlayer()
+                                showNowPlaying = true
+                                playerViewModel.playDiscoverItem(item)
+                            }
                         )
                     }
 

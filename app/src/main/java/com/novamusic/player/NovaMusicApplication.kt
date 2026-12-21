@@ -6,6 +6,8 @@ import android.util.Log
 import com.novamusic.player.audio.AudioOutputManager
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
+import com.novamusic.player.audio.LicensedAudioSourceResolver
+import com.novamusic.player.audio.OnlineAudioSourceResolver
 import com.novamusic.player.data.discover.AndroidDiscoverHttpClient
 import com.novamusic.player.data.discover.DiscoverDownloadManager
 import com.novamusic.player.data.discover.DiscoverHttpClient
@@ -126,7 +128,12 @@ class AppContainer(context: Context) {
         cacheDir = File(appContext.cacheDir, "youtube_cache")
     )
 
+    val audioSourceResolver: OnlineAudioSourceResolver = LicensedAudioSourceResolver(
+        providerRegistry = discoverProviderRegistry
+    )
+
     init {
+        audioPlayerManager.bindAudioSourceResolver(audioSourceResolver)
         audioPlayerManager.bindYouTubeHandlers(
             onPlay = { song, queue ->
                 youTubeRepository.requestPlaybackFromSong(song, queue)

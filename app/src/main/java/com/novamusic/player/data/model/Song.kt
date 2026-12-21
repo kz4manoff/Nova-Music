@@ -340,7 +340,13 @@ data class PlayerUiState(
     val durationMs: Long = 0L,
     val playbackMode: PlaybackMode = PlaybackMode.NORMAL,
     val sleepTimer: SleepTimerState = SleepTimerState(),
-    val playbackError: String? = null
+    val playbackError: String? = null,
+    val isResolvingStream: Boolean = false,
+    val isReconnecting: Boolean = false,
+    val streamProviderLabel: String? = null,
+    val streamUnavailableReason: String? = null,
+    val missingStreamCredentials: List<String> = emptyList(),
+    val externalWatchUrl: String? = null
 ) {
     val shuffleEnabled: Boolean
         get() = playbackMode == PlaybackMode.SHUFFLE || playbackMode == PlaybackMode.SMART_SHUFFLE

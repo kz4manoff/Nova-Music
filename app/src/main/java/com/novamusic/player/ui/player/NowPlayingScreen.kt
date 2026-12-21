@@ -109,6 +109,7 @@ import com.novamusic.player.ui.components.AudioOutputTriggerPill
 import com.novamusic.player.ui.components.DefaultNovaGestureConfig
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LiquidGlassBackdrop
+import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassPlayerControls
 import com.novamusic.player.ui.components.LiquidGlassSeekBar
@@ -303,8 +304,13 @@ fun NowPlayingScreen(
                     )
                     Spacer(modifier = Modifier.height(1.dp))
                     AnimatedContent(
-                        targetState = song?.album?.takeIf { it.isNotBlank() }
-                            ?: if (song?.isOnline == true && !song.isDownloaded) "Licensed Stream" else "Offline Library",
+                        targetState = when {
+                            playerState.streamProviderLabel != null -> "Discover • ${playerState.streamProviderLabel}"
+                            playerState.isResolvingStream -> "Resolving Audio"
+                            playerState.streamUnavailableReason != null -> "Discover"
+                            else -> song?.album?.takeIf { it.isNotBlank() }
+                                ?: if (song?.isOnline == true && !song.isDownloaded) "Licensed Stream" else "Offline Library"
+                        },
                         transitionSpec = {
                             if (reducedMotion) fadeIn(tween(80)) togetherWith fadeOut(tween(80))
                             else fadeIn(tween(240)) togetherWith fadeOut(tween(160))
@@ -405,7 +411,9 @@ fun NowPlayingScreen(
                             onOpenQueue = { showQueueSheet = true },
                             onOpenLyrics = { onOpenLyrics(song) },
                             onOpenEqualizer = onOpenEqualizer,
-                            onOpenAudioOutput = { showOutputSheet = true }
+                            onOpenAudioOutput = { showOutputSheet = true },
+                            onRetryStream = viewModel::retryCurrentStream,
+                            onOpenExternalWatch = { url -> viewModel.openExternalWatchUrl(context, url) }
                         )
                     }
                 }
@@ -457,7 +465,9 @@ fun NowPlayingScreen(
                         onOpenQueue = { showQueueSheet = true },
                         onOpenLyrics = { onOpenLyrics(song) },
                         onOpenEqualizer = onOpenEqualizer,
-                        onOpenAudioOutput = { showOutputSheet = true }
+                        onOpenAudioOutput = { showOutputSheet = true },
+                        onRetryStream = viewModel::retryCurrentStream,
+                        onOpenExternalWatch = { url -> viewModel.openExternalWatchUrl(context, url) }
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -904,7 +914,9 @@ private fun AppleMusicPlayerControlsBlock(
     onOpenQueue: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenEqualizer: () -> Unit,
-    onOpenAudioOutput: () -> Unit
+    onOpenAudioOutput: () -> Unit,
+    onRetryStream: () -> Unit = {},
+    onOpenExternalWatch: (String) -> Unit = {}
 ) {
     val palette = LocalArtworkPalette.current
     val accent = MaterialTheme.colorScheme.primary
@@ -924,7 +936,71 @@ private fun AppleMusicPlayerControlsBlock(
     val reducedMotion = LocalReducedMotion.current
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
-            visible = playerState.playbackError != null,
+            visible = playerState.streamUnavailableReason != null,
+            enter = expandVertically() + fadeIn(tween(200)),
+            exit = shrinkVertically() + fadeOut(tween(160))
+        ) {
+            playerState.streamUnavailableReason?.let { reason ->
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    highlighted = true,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Direct audio stream unavailable",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (playerState.missingStreamCredentials.isNotEmpty()) {
+                            Text(
+                                text = "Licensed providers to configure:\n" +
+                                    playerState.missingStreamCredentials.take(3).joinToString("\n") { "• $it" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassButton(
+                                onClick = onRetryStream,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            playerState.externalWatchUrl?.let { watchUrl ->
+                                LiquidGlassButton(
+                                    onClick = { onOpenExternalWatch(watchUrl) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Open in YouTube",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = playerState.playbackError != null && playerState.streamUnavailableReason == null,
             enter = expandVertically() + fadeIn(tween(200)),
             exit = shrinkVertically() + fadeOut(tween(160))
         ) {
@@ -938,13 +1014,32 @@ private fun AppleMusicPlayerControlsBlock(
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                 ) {
-                    Text(
-                        text = errorMsg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = errorMsg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!playerState.isReconnecting) {
+                            LiquidGlassButton(
+                                onClick = onRetryStream,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1010,13 +1105,22 @@ private fun AppleMusicPlayerControlsBlock(
                                 if (!current.isOnline) append(FormatUtils.formatSampleRate(sr))
                             }
                         }
-                        if (playerState.isBuffering) {
+                        if (playerState.isResolvingStream || playerState.isReconnecting || playerState.isBuffering) {
                             Spacer(modifier = Modifier.width(8.dp))
                             CircularProgressIndicator(
                                 modifier = Modifier.size(11.dp),
                                 strokeWidth = 1.6.dp,
                                 color = palette.glow
                             )
+                            if (playerState.isResolvingStream || playerState.isReconnecting) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (playerState.isReconnecting) "RECONNECTING" else "FINDING STREAM",
+                                    style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                                    color = palette.glow.copy(alpha = 0.9f),
+                                    maxLines = 1
+                                )
+                            }
                         } else if (qualityBadge.isNotBlank()) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(

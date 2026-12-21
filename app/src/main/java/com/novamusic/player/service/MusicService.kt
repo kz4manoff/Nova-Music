@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -21,10 +25,14 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
@@ -46,6 +54,7 @@ import com.novamusic.player.audio.SmartShuffleEngine
 import com.novamusic.player.audio.SmartSilenceAudioProcessor
 import com.novamusic.player.audio.SmartSilenceAudioProcessorChain
 import com.novamusic.player.audio.SmartSilenceConfig
+import com.novamusic.player.audio.StreamingRetryPolicy
 import com.novamusic.player.audio.TrackTransitionEngine
 import com.novamusic.player.audio.WakeLockKind
 import com.novamusic.player.data.model.AudioFocusBehavior
@@ -102,6 +111,28 @@ class MusicService : MediaSessionService() {
     private var smartOriginalQueueIds: List<Long> = emptyList()
     private val recentSessionSongIds = ArrayDeque<Long>()
 
+    // Network interruption recovery state for licensed online HTTPS streams.
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+    private var streamRetryJob: Job? = null
+    private var streamRetryAttempts = 0
+    private var pendingNetworkReconnect = false
+    private var pendingReconnectPositionMs = 0L
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            serviceScope.launch { attemptNetworkReconnectIfNeeded() }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (validated) {
+                serviceScope.launch { attemptNetworkReconnectIfNeeded() }
+            }
+        }
+    }
+
     private val cyclePlaybackModeCommand =
         SessionCommand(PlaybackSessionContract.ACTION_CYCLE_PLAYBACK_MODE, Bundle.EMPTY)
     private val setPlaybackModeCommand =
@@ -150,6 +181,7 @@ class MusicService : MediaSessionService() {
             ContextCompat.RECEIVER_EXPORTED
         )
         noisyReceiverRegistered = true
+        registerNetworkCallback()
 
         activePlayerListener = object : Player.Listener {
             private var lastOutgoingPositionMs: Long = 0L
@@ -167,6 +199,9 @@ class MusicService : MediaSessionService() {
                     stopWidgetTicker()
                     pauseActiveCrossfade()
                 } else {
+                    streamRetryAttempts = 0
+                    pendingNetworkReconnect = false
+                    streamRetryJob?.cancel()
                     startWidgetTicker(container)
                     resumeActiveCrossfade(container)
                     startTransitionMonitor(container)
@@ -185,6 +220,8 @@ class MusicService : MediaSessionService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (isPromotingDeck) return
                 if (!playWhenReady) {
+                    pendingNetworkReconnect = false
+                    streamRetryJob?.cancel()
                     pauseActiveCrossfade()
                 } else if (activeTransition != null && exoPlayer.isPlaying) {
                     resumeActiveCrossfade(container)
@@ -196,6 +233,9 @@ class MusicService : MediaSessionService() {
                 if (activeTransition != null || standbyPlayer != null) {
                     cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true)
                 }
+                streamRetryAttempts = 0
+                pendingNetworkReconnect = false
+                streamRetryJob?.cancel()
                 val songId = mediaItem?.mediaId?.toLongOrNull()
                 if (songId != null && songId > 0L) {
                     recordRecentSessionSong(songId)
@@ -227,12 +267,40 @@ class MusicService : MediaSessionService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 if (isPromotingDeck) return
-                val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                val currentItem = exoPlayer.currentMediaItem
+                val currentUri = currentItem?.localConfiguration?.uri?.toString().orEmpty()
+                val remote = isRemoteStream(currentItem)
                 Log.e(
                     "NovaMusicService",
-                    "ExoPlayer background playback error code=${error.errorCodeName} uri=$currentUri msg=${error.message}",
+                    "ExoPlayer background playback error code=${error.errorCodeName}(${error.errorCode}) remote=$remote uri=$currentUri msg=${error.message}",
                     error
                 )
+                if (remote && exoPlayer.playWhenReady && StreamingRetryPolicy.isRecoverableIoError(error.errorCode)) {
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    pendingReconnectPositionMs = resumePos
+                    if (streamRetryAttempts < StreamingRetryPolicy.MAX_AUTO_RETRIES) {
+                        streamRetryAttempts++
+                        val delayMs = StreamingRetryPolicy.retryDelayMs(streamRetryAttempts)
+                        pendingNetworkReconnect = true
+                        streamRetryJob?.cancel()
+                        streamRetryJob = serviceScope.launch {
+                            delay(delayMs)
+                            if (::exoPlayer.isInitialized && exoPlayer.playWhenReady && isRemoteStream(exoPlayer.currentMediaItem)) {
+                                if (!isValidatedNetworkAvailable()) {
+                                    Log.i("NovaMusicService", "Network offline; awaiting NetworkCallback to resume stream.")
+                                    return@launch
+                                }
+                                Log.i("NovaMusicService", "Retrying interrupted stream (attempt $streamRetryAttempts/${StreamingRetryPolicy.MAX_AUTO_RETRIES}) at ${pendingReconnectPositionMs}ms")
+                                exoPlayer.seekTo(pendingReconnectPositionMs)
+                                exoPlayer.prepare()
+                                exoPlayer.play()
+                            }
+                        }
+                        return
+                    } else {
+                        pendingNetworkReconnect = true
+                    }
+                }
                 publishWidgetSnapshotFromService(container, forceIsPlaying = false, forceFullUpdate = true)
             }
 
@@ -583,6 +651,8 @@ class MusicService : MediaSessionService() {
             runCatching { unregisterReceiver(audioBecomingNoisyReceiver) }
             noisyReceiverRegistered = false
         }
+        unregisterNetworkCallback()
+        streamRetryJob?.cancel()
         modeTransitionJob?.cancel()
         serviceScope.cancel()
         container.equalizerManager.releaseEffects()
@@ -642,7 +712,27 @@ class MusicService : MediaSessionService() {
             }
         }
 
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("NOVA-MUSIC-Android/1.0 (Media3)")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(DefaultDataSource.Factory(this, httpDataSourceFactory))
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(sharedAudioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(false)
             .setWakeMode(wakeModeFor(currentSettings.audioQuality))
@@ -762,6 +852,47 @@ class MusicService : MediaSessionService() {
     private fun isRemoteStream(item: MediaItem?): Boolean {
         val scheme = item?.localConfiguration?.uri?.scheme?.lowercase() ?: return false
         return scheme == "http" || scheme == "https"
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager ?: return
+        if (networkCallbackRegistered) {
+            runCatching { cm.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
+    }
+
+    private fun isValidatedNetworkAvailable(): Boolean {
+        val cm = connectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun attemptNetworkReconnectIfNeeded() {
+        if (!pendingNetworkReconnect || !::exoPlayer.isInitialized) return
+        if (!exoPlayer.playWhenReady || !isRemoteStream(exoPlayer.currentMediaItem)) return
+        if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) return
+        Log.i("NovaMusicService", "Validated network restored; resuming stream at ${pendingReconnectPositionMs}ms")
+        streamRetryJob?.cancel()
+        streamRetryAttempts = 0
+        pendingNetworkReconnect = false
+        exoPlayer.seekTo(pendingReconnectPositionMs.coerceAtLeast(0L))
+        exoPlayer.prepare()
+        exoPlayer.play()
     }
 
     private fun prepareStandbyDeck(
