@@ -67,7 +67,8 @@ fun YouTubeSearchScreen(
     onPlayNext: (YouTubeVideoItem) -> Unit,
     onAddToQueue: (YouTubeVideoItem) -> Unit,
     onAddToPlaylist: (YouTubeVideoItem) -> Unit,
-    onToggleFavorite: (YouTubeVideoItem) -> Unit
+    onToggleFavorite: (YouTubeVideoItem) -> Unit,
+    onLoadMoreNewReleases: () -> Unit = {}
 ) {
     val novaColors = LocalNovaColors.current
     val accent = MaterialTheme.colorScheme.primary
@@ -239,7 +240,7 @@ fun YouTubeSearchScreen(
                             )
                         }
                     }
-                    state.hasSearchedOnce && state.searchResults.isEmpty() -> {
+                    state.hasSearchedOnce && state.searchResults.isEmpty() && state.newReleases.isEmpty() -> {
                         item(key = "yt_search_empty") {
                             Spacer(modifier = Modifier.height(12.dp))
                             DiscoverStateMessageCard(
@@ -249,46 +250,120 @@ fun YouTubeSearchScreen(
                             )
                         }
                     }
-                    state.searchResults.isNotEmpty() -> {
-                        items(
-                            items = state.searchResults,
-                            key = { "yt_res_${it.videoId}" }
-                        ) { item ->
-                            YouTubeTrackItem(
-                                item = item,
-                                isFavorite = item.stableSongId in favoriteIds,
-                                onPlay = { onPlay(item, state.searchResults) },
-                                onPlayNextInQueue = { onPlayNext(item) },
-                                onAddToQueue = { onAddToQueue(item) },
-                                onAddToPlaylist = { onAddToPlaylist(item) },
-                                onToggleFavorite = { onToggleFavorite(item) }
-                            )
-                        }
-
-                        if (!state.nextPageToken.isNullOrBlank()) {
-                            item(key = "yt_load_more") {
-                                Box(
+                    state.searchResults.isNotEmpty() || state.newReleases.isNotEmpty() -> {
+                        if (!state.searchWarning.isNullOrBlank()) {
+                            item(key = "yt_search_warning") {
+                                LiquidGlassSurface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(horizontal = 16.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
-                                    if (state.isLoadingMore) {
-                                        CircularProgressIndicator(
-                                            color = accent,
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.dp
+                                    Text(
+                                        text = state.searchWarning,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // Dedicated New Releases section (YouTube API order=date, filtered & deduplicated)
+                        if (state.newReleases.isNotEmpty() && state.searchOrder != YouTubeSearchOrder.DATE) {
+                            item(key = "yt_search_new_releases_header") {
+                                DiscoverSectionHeader(
+                                    title = "New Releases",
+                                    subtitle = "Latest matching uploads sorted by release date",
+                                    actionLabel = if (!state.newReleasesNextPageToken.isNullOrBlank() && !state.isLoadingMoreNewReleases) "More" else null,
+                                    onAction = onLoadMoreNewReleases
+                                )
+                            }
+                            item(key = "yt_search_new_releases_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(
+                                        items = state.newReleases,
+                                        key = { "yt_snr_${it.videoId}" }
+                                    ) { item ->
+                                        YouTubeVideoCard(
+                                            item = item,
+                                            onPlay = { onPlay(item, state.newReleases) }
                                         )
-                                    } else {
-                                        LiquidGlassButton(
-                                            onClick = onLoadMore,
-                                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
-                                        ) {
-                                            Text(
-                                                text = "Load More Results",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onBackground
+                                    }
+                                    if (state.isLoadingMoreNewReleases) {
+                                        item(key = "yt_snr_loading") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(64.dp)
+                                                    .height(140.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = accent,
+                                                    modifier = Modifier.size(22.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.searchResults.isNotEmpty()) {
+                            item(key = "yt_search_top_results_header") {
+                                DiscoverSectionHeader(
+                                    title = when (state.searchOrder) {
+                                        YouTubeSearchOrder.RELEVANCE -> "Top Results"
+                                        YouTubeSearchOrder.DATE -> "Newest Matches"
+                                        YouTubeSearchOrder.VIEW_COUNT -> "Most Viewed Matches"
+                                    },
+                                    subtitle = "Official music videos, audio & popular releases"
+                                )
+                            }
+                            items(
+                                items = state.searchResults,
+                                key = { "yt_res_${it.videoId}" }
+                            ) { item ->
+                                YouTubeTrackItem(
+                                    item = item,
+                                    isFavorite = item.stableSongId in favoriteIds,
+                                    onPlay = { onPlay(item, state.searchResults) },
+                                    onPlayNextInQueue = { onPlayNext(item) },
+                                    onAddToQueue = { onAddToQueue(item) },
+                                    onAddToPlaylist = { onAddToPlaylist(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) }
+                                )
+                            }
+
+                            if (state.hasMoreResults) {
+                                item(key = "yt_load_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (state.isLoadingMore) {
+                                            CircularProgressIndicator(
+                                                color = accent,
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.dp
                                             )
+                                        } else {
+                                            LiquidGlassButton(
+                                                onClick = onLoadMore,
+                                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Load More Results",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onBackground
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -180,4 +180,77 @@ class YouTubeModelsAndApiTest {
         assertNotNull(result.exceptionOrNull())
         assertTrue(result.exceptionOrNull() is YouTubeException.MissingApiKey)
     }
+
+    @Test
+    fun parseSearchResponse_skipsChannelsAndPlaylistsAndKeepsVideosOnly() {
+        val mixedPayload = """
+            {
+              "nextPageToken": "NEXT_1",
+              "pageInfo": {"totalResults": 3},
+              "items": [
+                {
+                  "id": {"kind": "youtube#channel", "channelId": "UC_CHANNEL_ONLY"},
+                  "snippet": {"title": "Draganov Official Channel", "channelTitle": "Draganov"}
+                },
+                {
+                  "id": {"kind": "youtube#playlist", "playlistId": "PL_LIST_ONLY"},
+                  "snippet": {"title": "Draganov Best Hits", "channelTitle": "Fan Mix"}
+                },
+                {
+                  "id": {"kind": "youtube#video", "videoId": "VidMusic001"},
+                  "snippet": {
+                    "title": "Draganov - Test Track (Clip Officiel)",
+                    "channelTitle": "Draganov",
+                    "channelId": "UC_DRAG",
+                    "publishedAt": "2026-01-10T18:00:00Z",
+                    "liveBroadcastContent": "none",
+                    "description": "Official music video",
+                    "thumbnails": {
+                      "high": {"url": "https://i.ytimg.com/vi/VidMusic001/hqdefault.jpg"}
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YouTubeApiService.parseSearchResponse(mixedPayload)
+        assertEquals(1, parsed.items.size)
+        assertEquals("VidMusic001", parsed.items.first().videoId)
+        assertEquals("youtube#video", parsed.items.first().kind)
+        assertEquals("none", parsed.items.first().liveBroadcastContent)
+        assertEquals("NEXT_1", parsed.nextPageToken)
+    }
+
+    @Test
+    fun parseVideoDetailsResponse_capturesCategoryAndBroadcastState() {
+        val detailsJson = """
+            {
+              "items": [
+                {
+                  "id": "VidMusic001",
+                  "contentDetails": {"duration": "PT3M25S"},
+                  "statistics": {"viewCount": "9500000"},
+                  "snippet": {
+                    "categoryId": "10",
+                    "liveBroadcastContent": "none",
+                    "description": "Official Audio",
+                    "thumbnails": {
+                      "high": {"url": "https://i.ytimg.com/vi/VidMusic001/hqdefault.jpg"}
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val map = YouTubeApiService.parseVideoDetailsResponse(detailsJson)
+        val entry = map["VidMusic001"]
+        assertNotNull(entry)
+        assertEquals(205_000L, entry!!.durationMs)
+        assertEquals(9_500_000L, entry.viewCount)
+        assertEquals("10", entry.categoryId)
+        assertEquals("none", entry.liveBroadcastContent)
+        assertEquals("Official Audio", entry.description)
+    }
 }

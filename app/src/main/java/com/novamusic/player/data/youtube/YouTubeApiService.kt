@@ -95,7 +95,10 @@ class YouTubeApiService(
                 item.copy(
                     durationMs = details.durationMs.takeIf { it > 0L } ?: item.durationMs,
                     viewCount = details.viewCount.takeIf { it > 0L } ?: item.viewCount,
-                    thumbnailUrl = item.thumbnailUrl ?: details.thumbnailUrl
+                    thumbnailUrl = item.thumbnailUrl ?: details.thumbnailUrl,
+                    categoryId = details.categoryId.ifBlank { item.categoryId },
+                    liveBroadcastContent = details.liveBroadcastContent.takeIf { it.isNotBlank() } ?: item.liveBroadcastContent,
+                    description = item.description.ifBlank { details.description.orEmpty() }
                 )
             } else {
                 item
@@ -168,7 +171,10 @@ class YouTubeApiService(
     data class VideoMetadataEnrichment(
         val durationMs: Long,
         val viewCount: Long,
-        val thumbnailUrl: String?
+        val thumbnailUrl: String?,
+        val categoryId: String = "",
+        val liveBroadcastContent: String = "none",
+        val description: String? = null
     )
 
     companion object {
@@ -186,6 +192,8 @@ class YouTubeApiService(
                 for (i in 0 until itemsArray.length()) {
                     val obj = itemsArray.optJSONObject(i) ?: continue
                     val idObj = obj.optJSONObject("id") ?: continue
+                    val kind = idObj.safeOptString("kind").trim()
+                    if (kind.isNotEmpty() && !kind.equals("youtube#video", ignoreCase = true)) continue
                     val videoId = idObj.safeOptString("videoId").trim()
                     if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
                     val snippet = obj.optJSONObject("snippet") ?: continue
@@ -194,6 +202,7 @@ class YouTubeApiService(
                     val channelId = snippet.safeOptString("channelId").trim()
                     val publishedAt = snippet.safeOptString("publishedAt").takeIf { it.isNotBlank() }
                     val description = snippet.safeOptString("description").trim()
+                    val liveBroadcastContent = snippet.safeOptString("liveBroadcastContent", "none").trim().ifBlank { "none" }
                     val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
                     items.add(
                         YouTubeVideoItem(
@@ -203,7 +212,9 @@ class YouTubeApiService(
                             channelId = channelId,
                             thumbnailUrl = thumb,
                             publishedAt = publishedAt,
-                            description = YouTubeUrlBuilder.decodeHtmlEntities(description)
+                            description = YouTubeUrlBuilder.decodeHtmlEntities(description),
+                            kind = kind.ifBlank { "youtube#video" },
+                            liveBroadcastContent = liveBroadcastContent
                         )
                     )
                 }
@@ -225,6 +236,8 @@ class YouTubeApiService(
             if (itemsArray != null) {
                 for (i in 0 until itemsArray.length()) {
                     val obj = itemsArray.optJSONObject(i) ?: continue
+                    val kind = obj.safeOptString("kind").trim()
+                    if (kind.isNotEmpty() && !kind.equals("youtube#video", ignoreCase = true)) continue
                     val videoId = obj.safeOptString("id").trim()
                     if (!YouTubeUrlBuilder.isValidVideoId(videoId)) continue
                     val snippet = obj.optJSONObject("snippet") ?: continue
@@ -235,6 +248,8 @@ class YouTubeApiService(
                     val channelId = snippet.safeOptString("channelId").trim()
                     val publishedAt = snippet.safeOptString("publishedAt").takeIf { it.isNotBlank() }
                     val description = snippet.safeOptString("description").trim()
+                    val categoryId = snippet.safeOptString("categoryId").trim()
+                    val liveBroadcastContent = snippet.safeOptString("liveBroadcastContent", "none").trim().ifBlank { "none" }
                     val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.safeOptString("duration"))
                     val viewCount = statistics?.safeOptString("viewCount")?.toLongOrNull() ?: 0L
                     val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
@@ -248,7 +263,10 @@ class YouTubeApiService(
                             publishedAt = publishedAt,
                             durationMs = durationMs,
                             viewCount = viewCount,
-                            description = YouTubeUrlBuilder.decodeHtmlEntities(description)
+                            description = YouTubeUrlBuilder.decodeHtmlEntities(description),
+                            categoryId = categoryId,
+                            kind = kind.ifBlank { "youtube#video" },
+                            liveBroadcastContent = liveBroadcastContent
                         )
                     )
                 }
@@ -274,10 +292,17 @@ class YouTubeApiService(
                 val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.safeOptString("duration"))
                 val viewCount = statistics?.safeOptString("viewCount")?.toLongOrNull() ?: 0L
                 val thumb = extractBestThumbnail(snippet?.optJSONObject("thumbnails"), videoId)
+                val categoryId = snippet?.safeOptString("categoryId")?.trim().orEmpty()
+                val liveBroadcastContent = snippet?.safeOptString("liveBroadcastContent", "none")?.trim()?.ifBlank { "none" } ?: "none"
+                val description = snippet?.safeOptString("description")?.trim()?.takeIf { it.isNotBlank() }
+                    ?.let { YouTubeUrlBuilder.decodeHtmlEntities(it) }
                 map[videoId] = VideoMetadataEnrichment(
                     durationMs = durationMs,
                     viewCount = viewCount,
-                    thumbnailUrl = thumb
+                    thumbnailUrl = thumb,
+                    categoryId = categoryId,
+                    liveBroadcastContent = liveBroadcastContent,
+                    description = description
                 )
             }
             return map

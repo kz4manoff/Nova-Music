@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -86,8 +88,11 @@ class YouTubeRepository(
                         }
                         val newMusicDef = async {
                             runCatching {
+                                val currentYear = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                    timeInMillis = now
+                                }.get(Calendar.YEAR)
                                 apiService.searchMusicVideos(
-                                    query = "official music video new release 2025",
+                                    query = "official music video new release $currentYear",
                                     maxResults = 10,
                                     order = YouTubeSearchOrder.DATE,
                                     regionCode = region
@@ -116,11 +121,23 @@ class YouTubeRepository(
                         val moroccanArtistsRes = moroccanArtistsDef.await()
                         val internationalRes = internationalDef.await()
 
-                        val trending = trendingRes.getOrNull()?.items.orEmpty()
-                        val moroccanRap = moroccanRapRes.getOrNull()?.items.orEmpty()
-                        val newMusic = newMusicRes.getOrNull()?.items.orEmpty()
-                        val moroccanArtists = moroccanArtistsRes.getOrNull()?.items.orEmpty()
-                        val international = internationalRes.getOrNull()?.items.orEmpty()
+                        val trending = YouTubeSearchEngine.deduplicateTracks(
+                            trendingRes.getOrNull()?.items.orEmpty().filter { YouTubeSearchEngine.isRelevantMusicVideo(it) }
+                        )
+                        val moroccanRap = YouTubeSearchEngine.deduplicateTracks(
+                            moroccanRapRes.getOrNull()?.items.orEmpty().filter { YouTubeSearchEngine.isRelevantMusicVideo(it) }
+                        )
+                        val newMusic = YouTubeSearchEngine.rankNewReleases(
+                            items = newMusicRes.getOrNull()?.items.orEmpty(),
+                            rawQuery = "",
+                            nowEpochMs = now
+                        )
+                        val moroccanArtists = YouTubeSearchEngine.deduplicateTracks(
+                            moroccanArtistsRes.getOrNull()?.items.orEmpty().filter { YouTubeSearchEngine.isRelevantMusicVideo(it) }
+                        )
+                        val international = YouTubeSearchEngine.deduplicateTracks(
+                            internationalRes.getOrNull()?.items.orEmpty().filter { YouTubeSearchEngine.isRelevantMusicVideo(it) }
+                        )
 
                         val allEmpty = trending.isEmpty() && moroccanRap.isEmpty() &&
                             newMusic.isEmpty() && moroccanArtists.isEmpty() && international.isEmpty()
@@ -213,16 +230,354 @@ class YouTubeRepository(
             }
         }
 
+        fetchSingleSearchPage(
+            cacheKey = cacheKey,
+            query = effectiveQuery,
+            rawQueryForRanking = query.trim(),
+            category = category,
+            order = order,
+            pageToken = pageToken,
+            maxResults = maxResults,
+            applyRanking = true,
+            useTrendingChart = (category == YouTubeCategory.TRENDING && query.isBlank())
+        )
+    }
+
+    /**
+     * Multi-query music search built for accurate artist & track discovery:
+     * 1. Runs relevance-sorted queries: exact query, "+ music", "+ official audio", "+ latest releases".
+     * 2. Runs a separate date-sorted query for the New Releases section.
+     * 3. Filters out channel-only results, tutorials, interviews, podcasts, reactions, and unrelated spam.
+     * 4. Deduplicates across queries (preserving distinct versions like remix/live/acoustic).
+     * 5. Ranks results using artist match, title match, official cues, YouTube relevance, popularity retention,
+     *    and publication date (keeping relevant older hits visible).
+     */
+    suspend fun searchWithRanking(
+        query: String,
+        category: YouTubeCategory = YouTubeCategory.ALL,
+        order: YouTubeSearchOrder = YouTubeSearchOrder.RELEVANCE,
+        maxResultsPerQuery: Int = 12,
+        forceRefresh: Boolean = false
+    ): Result<YouTubeSmartSearchResult> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        val cleanQuery = query.trim()
+        val plan = YouTubeSearchEngine.buildSearchPlan(cleanQuery, category)
+        if (plan.relevanceQueries.isEmpty()) {
+            return@withContext Result.success(YouTubeSmartSearchResult(results = emptyList()))
+        }
+        val now = clockMs()
+        val useTrendingChart = (category == YouTubeCategory.TRENDING && cleanQuery.isEmpty())
+
+        coroutineScope {
+            val relevanceJobs = plan.relevanceQueries.mapIndexed { idx, subQuery ->
+                val subOrder = if (order == YouTubeSearchOrder.VIEW_COUNT && idx == 0) {
+                    YouTubeSearchOrder.VIEW_COUNT
+                } else {
+                    YouTubeSearchOrder.RELEVANCE
+                }
+                async {
+                    val result = fetchCachedSubQuery(
+                        query = subQuery,
+                        category = category,
+                        order = subOrder,
+                        pageToken = null,
+                        maxResults = maxResultsPerQuery,
+                        forceRefresh = forceRefresh,
+                        useTrendingChart = useTrendingChart && idx == 0
+                    )
+                    Triple(subQuery, subOrder, result)
+                }
+            }
+
+            val newReleasesQuery = plan.newReleasesQuery
+            val newReleasesJob = if (!newReleasesQuery.isNullOrBlank() && !useTrendingChart) {
+                async {
+                    val res = fetchCachedSubQuery(
+                        query = newReleasesQuery,
+                        category = category,
+                        order = YouTubeSearchOrder.DATE,
+                        pageToken = null,
+                        maxResults = 12,
+                        forceRefresh = forceRefresh,
+                        useTrendingChart = false
+                    )
+                    newReleasesQuery to res
+                }
+            } else {
+                null
+            }
+
+            val relevanceOutcomes = relevanceJobs.map { it.await() }
+            val newReleasesOutcome = newReleasesJob?.await()
+
+            val allRawItems = mutableListOf<YouTubeVideoItem>()
+            val bestRankByVideoId = HashMap<String, Int>()
+            val cursors = mutableListOf<YouTubeQueryPageCursor>()
+            val executedQueries = mutableListOf<String>()
+            var anyFromCache = false
+            var anyError: Throwable? = null
+
+            for ((subQuery, subOrder, res) in relevanceOutcomes) {
+                executedQueries.add(subQuery)
+                res.onSuccess { page ->
+                    if (page.fromCache) anyFromCache = true
+                    page.items.forEachIndexed { rankIdx, item ->
+                        val prevRank = bestRankByVideoId[item.videoId]
+                        if (prevRank == null || rankIdx < prevRank) {
+                            bestRankByVideoId[item.videoId] = rankIdx
+                        }
+                        allRawItems.add(item.copy(matchedQueries = listOf(subQuery)))
+                    }
+                    if (!page.nextPageToken.isNullOrBlank()) {
+                        cursors.add(
+                            YouTubeQueryPageCursor(
+                                query = subQuery,
+                                order = subOrder,
+                                nextPageToken = page.nextPageToken
+                            )
+                        )
+                    }
+                }.onFailure { err ->
+                    if (anyError == null) anyError = err
+                }
+            }
+
+            val rawNewReleaseItems = mutableListOf<YouTubeVideoItem>()
+            var newReleasesNextToken: String? = null
+            newReleasesOutcome?.let { (nrQuery, res) ->
+                executedQueries.add("$nrQuery [date]")
+                res.onSuccess { page ->
+                    if (page.fromCache) anyFromCache = true
+                    rawNewReleaseItems.addAll(page.items.map { it.copy(matchedQueries = listOf("$nrQuery [date]")) })
+                    newReleasesNextToken = page.nextPageToken?.takeIf { it.isNotBlank() }
+                }.onFailure { err ->
+                    if (anyError == null) anyError = err
+                }
+            }
+
+            val allRelevanceSucceededZero = allRawItems.isEmpty() && rawNewReleaseItems.isEmpty()
+            val primaryError = anyError
+            if (allRelevanceSucceededZero && primaryError != null) {
+                return@coroutineScope Result.failure(primaryError)
+            }
+
+            // Rank primary search results using relevance, artist/title match, popularity retention, & date.
+            val rankedResults = YouTubeSearchEngine.rankResults(
+                items = if (allRawItems.isNotEmpty()) allRawItems else rawNewReleaseItems,
+                rawQuery = cleanQuery,
+                bestRankByVideoId = bestRankByVideoId,
+                order = order,
+                nowEpochMs = now
+            )
+
+            // Build dedicated New Releases section strictly from date-sorted API results (filtered & newest-first).
+            val rankedNewReleases = YouTubeSearchEngine.rankNewReleases(
+                items = rawNewReleaseItems,
+                rawQuery = cleanQuery,
+                nowEpochMs = now
+            )
+
+            val partialWarning = anyError?.let { err ->
+                if (err is YouTubeException.QuotaExceeded) {
+                    "Some search variants couldn't load because the YouTube API quota was reached."
+                } else {
+                    "Showing best available results (some queries were temporarily unavailable)."
+                }
+            }
+
+            cacheMetadataInRoom(rankedResults + rankedNewReleases)
+
+            Result.success(
+                YouTubeSmartSearchResult(
+                    results = rankedResults,
+                    newReleases = rankedNewReleases,
+                    pageCursors = cursors,
+                    newReleasesNextPageToken = newReleasesNextToken,
+                    fromCache = anyFromCache && anyError == null,
+                    queriesExecuted = executedQueries,
+                    partialWarning = partialWarning
+                )
+            )
+        }
+    }
+
+    /**
+     * Paginates across active multi-query cursors, fetching up to [maxCursorsPerBatch]
+     * pages per tap to load more relevant tracks while conserving daily API quota.
+     */
+    suspend fun loadMoreSearchPages(
+        rawQuery: String,
+        cursors: List<YouTubeQueryPageCursor>,
+        order: YouTubeSearchOrder = YouTubeSearchOrder.RELEVANCE,
+        maxResultsPerQuery: Int = 12,
+        maxCursorsPerBatch: Int = 2
+    ): Result<YouTubeSmartSearchResult> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        if (cursors.isEmpty()) {
+            return@withContext Result.success(YouTubeSmartSearchResult(results = emptyList(), pageCursors = emptyList()))
+        }
+        val cleanQuery = rawQuery.trim()
+        val batchSize = maxCursorsPerBatch.coerceIn(1, cursors.size)
+        val activeBatch = cursors.take(batchSize)
+        val deferredRemaining = cursors.drop(batchSize)
+        val now = clockMs()
+
+        coroutineScope {
+            val jobs = activeBatch.map { cursor ->
+                async {
+                    val res = fetchCachedSubQuery(
+                        query = cursor.query,
+                        category = YouTubeCategory.ALL,
+                        order = cursor.order,
+                        pageToken = cursor.nextPageToken,
+                        maxResults = maxResultsPerQuery,
+                        forceRefresh = false,
+                        useTrendingChart = false
+                    )
+                    cursor to res
+                }
+            }
+
+            val outcomes = jobs.map { it.await() }
+            val incoming = mutableListOf<YouTubeVideoItem>()
+            val nextCursors = mutableListOf<YouTubeQueryPageCursor>()
+            val bestRank = HashMap<String, Int>()
+            var anyFromCache = false
+            var firstError: Throwable? = null
+
+            for ((cursor, res) in outcomes) {
+                res.onSuccess { page ->
+                    if (page.fromCache) anyFromCache = true
+                    page.items.forEachIndexed { idx, item ->
+                        val prev = bestRank[item.videoId]
+                        if (prev == null || idx < prev) bestRank[item.videoId] = idx
+                        incoming.add(item.copy(matchedQueries = listOf(cursor.query)))
+                    }
+                    if (!page.nextPageToken.isNullOrBlank()) {
+                        nextCursors.add(cursor.copy(nextPageToken = page.nextPageToken))
+                    }
+                }.onFailure { err ->
+                    if (firstError == null) firstError = err
+                }
+            }
+
+            // Round-robin: put untouched cursors ahead of just-fetched ones for fair coverage
+            val updatedCursors = deferredRemaining + nextCursors
+
+            val loadMoreError = firstError
+            if (incoming.isEmpty() && loadMoreError != null) {
+                return@coroutineScope Result.failure(loadMoreError)
+            }
+
+            val rankedIncoming = YouTubeSearchEngine.rankResults(
+                items = incoming,
+                rawQuery = cleanQuery,
+                bestRankByVideoId = bestRank,
+                order = order,
+                nowEpochMs = now
+            )
+            cacheMetadataInRoom(rankedIncoming)
+
+            Result.success(
+                YouTubeSmartSearchResult(
+                    results = rankedIncoming,
+                    pageCursors = updatedCursors,
+                    fromCache = anyFromCache,
+                    queriesExecuted = activeBatch.map { it.query }
+                )
+            )
+        }
+    }
+
+    /** Paginates the separate date-sorted New Releases carousel for the active query. */
+    suspend fun loadMoreNewReleases(
+        rawQuery: String,
+        category: YouTubeCategory = YouTubeCategory.ALL,
+        pageToken: String,
+        maxResults: Int = 12
+    ): Result<YouTubeSearchPage> = withContext(Dispatchers.IO) {
+        if (!apiService.isConfigured) {
+            return@withContext Result.failure(YouTubeException.MissingApiKey())
+        }
+        val cleanQuery = rawQuery.trim()
+        val plan = YouTubeSearchEngine.buildSearchPlan(cleanQuery, category)
+        val nrQuery = plan.newReleasesQuery ?: return@withContext Result.success(YouTubeSearchPage(items = emptyList()))
+        val now = clockMs()
+        fetchCachedSubQuery(
+            query = nrQuery,
+            category = category,
+            order = YouTubeSearchOrder.DATE,
+            pageToken = pageToken,
+            maxResults = maxResults,
+            forceRefresh = false,
+            useTrendingChart = false
+        ).map { page ->
+            val filtered = YouTubeSearchEngine.rankNewReleases(
+                items = page.items,
+                rawQuery = cleanQuery,
+                nowEpochMs = now
+            )
+            page.copy(items = filtered)
+        }
+    }
+
+    private suspend fun fetchCachedSubQuery(
+        query: String,
+        category: YouTubeCategory,
+        order: YouTubeSearchOrder,
+        pageToken: String?,
+        maxResults: Int,
+        forceRefresh: Boolean,
+        useTrendingChart: Boolean
+    ): Result<YouTubeSearchPage> {
+        val tokenKey = pageToken?.trim().orEmpty()
+        val cacheKey = "${query.lowercase()}|${order.apiValue}|$maxResults|$tokenKey"
+        val now = clockMs()
+        if (!forceRefresh) {
+            searchCache[cacheKey]?.let { entry ->
+                if ((now - entry.savedAtMs) < SEARCH_CACHE_TTL_MS) {
+                    return Result.success(entry.page.copy(fromCache = true))
+                }
+            }
+        }
+        return fetchSingleSearchPage(
+            cacheKey = cacheKey,
+            query = query,
+            rawQueryForRanking = "",
+            category = category,
+            order = order,
+            pageToken = pageToken,
+            maxResults = maxResults,
+            applyRanking = false,
+            useTrendingChart = useTrendingChart
+        )
+    }
+
+    private suspend fun fetchSingleSearchPage(
+        cacheKey: String,
+        query: String,
+        rawQueryForRanking: String,
+        category: YouTubeCategory,
+        order: YouTubeSearchOrder,
+        pageToken: String?,
+        maxResults: Int,
+        applyRanking: Boolean,
+        useTrendingChart: Boolean
+    ): Result<YouTubeSearchPage> {
         // Deduplicate concurrent identical requests so we never spend double quota (200 units instead of 100).
         val newDeferred = CompletableDeferred<Result<YouTubeSearchPage>>()
         val existingDeferred = inFlightSearches.putIfAbsent(cacheKey, newDeferred)
         if (existingDeferred != null) {
-            return@withContext existingDeferred.await()
+            return existingDeferred.await()
         }
 
-        try {
+        return try {
             val result = runCatching {
-                val page = if (category == YouTubeCategory.TRENDING && query.isBlank()) {
+                val rawPage = if (useTrendingChart) {
                     apiService.fetchTrendingMusic(
                         regionCode = apiService.config.normalizedRegionCode,
                         maxResults = maxResults,
@@ -230,15 +585,28 @@ class YouTubeRepository(
                     )
                 } else {
                     apiService.searchMusicVideos(
-                        query = effectiveQuery,
+                        query = query,
                         maxResults = maxResults,
                         pageToken = pageToken,
                         order = order
                     )
                 }
-                searchCache[cacheKey] = CachedPage(savedAtMs = clockMs(), page = page)
-                cacheMetadataInRoom(page.items)
-                page
+                val finalPage = if (applyRanking) {
+                    val rankMap = rawPage.items.mapIndexed { idx, item -> item.videoId to idx }.toMap()
+                    val ranked = YouTubeSearchEngine.rankResults(
+                        items = rawPage.items,
+                        rawQuery = rawQueryForRanking,
+                        bestRankByVideoId = rankMap,
+                        order = order,
+                        nowEpochMs = clockMs()
+                    )
+                    rawPage.copy(items = ranked)
+                } else {
+                    rawPage
+                }
+                searchCache[cacheKey] = CachedPage(savedAtMs = clockMs(), page = finalPage)
+                cacheMetadataInRoom(finalPage.items)
+                finalPage
             }
             newDeferred.complete(result)
             result

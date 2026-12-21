@@ -77,7 +77,12 @@ data class YouTubeVideoItem(
     val publishedAt: String? = null,
     val durationMs: Long = 0L,
     val viewCount: Long = 0L,
-    val description: String = ""
+    val description: String = "",
+    val categoryId: String = "",
+    val kind: String = "youtube#video",
+    val liveBroadcastContent: String = "none",
+    val matchedQueries: List<String> = emptyList(),
+    val relevanceScore: Double = 0.0
 ) {
     val stableSongId: Long
         get() = DiscoverIdMapper.stableTrackId(YOUTUBE_PROVIDER_ID, videoId)
@@ -134,6 +139,30 @@ data class YouTubeSearchPage(
 ) {
     val hasMore: Boolean
         get() = !nextPageToken.isNullOrBlank()
+}
+
+@Immutable
+data class YouTubeQueryPageCursor(
+    val query: String,
+    val order: YouTubeSearchOrder,
+    val nextPageToken: String
+)
+
+@Immutable
+data class YouTubeSmartSearchResult(
+    val results: List<YouTubeVideoItem>,
+    val newReleases: List<YouTubeVideoItem> = emptyList(),
+    val pageCursors: List<YouTubeQueryPageCursor> = emptyList(),
+    val newReleasesNextPageToken: String? = null,
+    val fromCache: Boolean = false,
+    val queriesExecuted: List<String> = emptyList(),
+    val partialWarning: String? = null
+) {
+    val hasMore: Boolean
+        get() = pageCursors.isNotEmpty()
+
+    val hasMoreNewReleases: Boolean
+        get() = !newReleasesNextPageToken.isNullOrBlank()
 }
 
 @Immutable

@@ -335,7 +335,8 @@ fun DiscoverScreen(
                 onPlayNext = { youTubeViewModel.playNextInQueue(it) },
                 onAddToQueue = { youTubeViewModel.addToQueue(it) },
                 onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
-                onToggleFavorite = { youTubeViewModel.toggleFavorite(it) }
+                onToggleFavorite = { youTubeViewModel.toggleFavorite(it) },
+                onLoadMoreNewReleases = youTubeViewModel::loadMoreNewReleases
             )
         }
     }

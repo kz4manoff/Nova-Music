@@ -10,7 +10,9 @@ import com.novamusic.player.data.youtube.YouTubeCategory
 import com.novamusic.player.data.youtube.YouTubeException
 import com.novamusic.player.data.youtube.YouTubeFeed
 import com.novamusic.player.data.youtube.YouTubePlaybackRequest
+import com.novamusic.player.data.youtube.YouTubeQueryPageCursor
 import com.novamusic.player.data.youtube.YouTubeRepository
+import com.novamusic.player.data.youtube.YouTubeSearchEngine
 import com.novamusic.player.data.youtube.YouTubeSearchOrder
 import com.novamusic.player.data.youtube.YouTubeVideoItem
 import kotlinx.coroutines.Job
@@ -34,16 +36,24 @@ data class YouTubeUiState(
     val selectedCategory: YouTubeCategory = YouTubeCategory.ALL,
     val searchOrder: YouTubeSearchOrder = YouTubeSearchOrder.RELEVANCE,
     val searchResults: List<YouTubeVideoItem> = emptyList(),
+    val newReleases: List<YouTubeVideoItem> = emptyList(),
+    val pageCursors: List<YouTubeQueryPageCursor> = emptyList(),
+    val newReleasesNextPageToken: String? = null,
     val nextPageToken: String? = null,
     val isSearching: Boolean = false,
     val isLoadingMore: Boolean = false,
+    val isLoadingMoreNewReleases: Boolean = false,
     val searchError: String? = null,
+    val searchWarning: String? = null,
     val searchFromCache: Boolean = false,
     val recentSearches: List<String> = emptyList(),
     val hasSearchedOnce: Boolean = false,
     val itemPendingPlaylist: YouTubeVideoItem? = null,
     val statusMessage: String? = null
-)
+) {
+    val hasMoreResults: Boolean
+        get() = pageCursors.isNotEmpty() || !nextPageToken.isNullOrBlank()
+}
 
 class YouTubeViewModel(
     private val youTubeRepository: YouTubeRepository,
@@ -141,9 +151,13 @@ class YouTubeViewModel(
             _uiState.update {
                 it.copy(
                     searchResults = emptyList(),
+                    newReleases = emptyList(),
+                    pageCursors = emptyList(),
+                    newReleasesNextPageToken = null,
                     nextPageToken = null,
                     isSearching = false,
                     searchError = null,
+                    searchWarning = null,
                     hasSearchedOnce = false
                 )
             }
@@ -164,7 +178,16 @@ class YouTubeViewModel(
         if (q.isEmpty() && category == YouTubeCategory.ALL) {
             lastExecutedKey = null
             _uiState.update {
-                it.copy(searchResults = emptyList(), nextPageToken = null, searchError = null, hasSearchedOnce = false)
+                it.copy(
+                    searchResults = emptyList(),
+                    newReleases = emptyList(),
+                    pageCursors = emptyList(),
+                    newReleasesNextPageToken = null,
+                    nextPageToken = null,
+                    searchError = null,
+                    searchWarning = null,
+                    hasSearchedOnce = false
+                )
             }
             return
         }
@@ -231,9 +254,13 @@ class YouTubeViewModel(
             it.copy(
                 searchQuery = "",
                 searchResults = emptyList(),
+                newReleases = emptyList(),
+                pageCursors = emptyList(),
+                newReleasesNextPageToken = null,
                 nextPageToken = null,
                 isSearching = false,
                 searchError = null,
+                searchWarning = null,
                 searchFromCache = false,
                 hasSearchedOnce = false
             )
@@ -268,16 +295,16 @@ class YouTubeViewModel(
                 it.copy(
                     isSearching = true,
                     searchError = null,
+                    searchWarning = null,
                     hasSearchedOnce = true
                 )
             }
-            youTubeRepository.search(
+            youTubeRepository.searchWithRanking(
                 query = query,
                 category = category,
                 order = order,
-                pageToken = null,
                 forceRefresh = forceRefresh
-            ).onSuccess { page ->
+            ).onSuccess { smartResult ->
                 lastExecutedKey = key
                 _uiState.update { state ->
                     val updatedRecent = if (query.length >= 2) {
@@ -286,9 +313,13 @@ class YouTubeViewModel(
                         state.recentSearches
                     }
                     state.copy(
-                        searchResults = page.items,
-                        nextPageToken = page.nextPageToken,
-                        searchFromCache = page.fromCache,
+                        searchResults = smartResult.results,
+                        newReleases = smartResult.newReleases,
+                        pageCursors = smartResult.pageCursors,
+                        newReleasesNextPageToken = smartResult.newReleasesNextPageToken,
+                        nextPageToken = smartResult.pageCursors.firstOrNull()?.nextPageToken,
+                        searchFromCache = smartResult.fromCache,
+                        searchWarning = smartResult.partialWarning,
                         isSearching = false,
                         searchError = null,
                         recentSearches = updatedRecent
@@ -307,29 +338,103 @@ class YouTubeViewModel(
 
     fun loadMoreSearchResults() {
         val state = _uiState.value
-        val token = state.nextPageToken ?: return
-        if (state.isLoadingMore || state.isSearching) return
+        val cursors = state.pageCursors
+        val legacyToken = state.nextPageToken
+        if ((cursors.isEmpty() && legacyToken.isNullOrBlank()) || state.isLoadingMore || state.isSearching) return
+
+        val query = state.searchQuery.trim()
+        val order = state.searchOrder
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMore = true, searchError = null) }
-            youTubeRepository.search(
-                query = state.searchQuery.trim(),
+            if (cursors.isNotEmpty()) {
+                youTubeRepository.loadMoreSearchPages(
+                    rawQuery = query,
+                    cursors = cursors,
+                    order = order
+                ).onSuccess { pageResult ->
+                    _uiState.update { current ->
+                        val merged = YouTubeSearchEngine.mergePaginatedResults(
+                            existing = current.searchResults,
+                            incoming = pageResult.results,
+                            rawQuery = query,
+                            order = order
+                        )
+                        current.copy(
+                            searchResults = merged,
+                            pageCursors = pageResult.pageCursors,
+                            nextPageToken = pageResult.pageCursors.firstOrNull()?.nextPageToken,
+                            searchFromCache = pageResult.fromCache,
+                            isLoadingMore = false
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingMore = false,
+                            statusMessage = friendlyErrorMessage(err)
+                        )
+                    }
+                }
+            } else if (!legacyToken.isNullOrBlank()) {
+                youTubeRepository.search(
+                    query = query,
+                    category = state.selectedCategory,
+                    order = order,
+                    pageToken = legacyToken
+                ).onSuccess { page ->
+                    _uiState.update { current ->
+                        val merged = YouTubeSearchEngine.mergePaginatedResults(
+                            existing = current.searchResults,
+                            incoming = page.items,
+                            rawQuery = query,
+                            order = order
+                        )
+                        current.copy(
+                            searchResults = merged,
+                            nextPageToken = page.nextPageToken,
+                            searchFromCache = page.fromCache,
+                            isLoadingMore = false
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingMore = false,
+                            statusMessage = friendlyErrorMessage(err)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreNewReleases() {
+        val state = _uiState.value
+        val token = state.newReleasesNextPageToken ?: return
+        if (state.isLoadingMoreNewReleases || state.isSearching) return
+        val query = state.searchQuery.trim()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreNewReleases = true) }
+            youTubeRepository.loadMoreNewReleases(
+                rawQuery = query,
                 category = state.selectedCategory,
-                order = state.searchOrder,
                 pageToken = token
             ).onSuccess { page ->
                 _uiState.update { current ->
-                    val merged = (current.searchResults + page.items).distinctBy { it.videoId }
+                    val merged = YouTubeSearchEngine.rankNewReleases(
+                        items = current.newReleases + page.items,
+                        rawQuery = query
+                    )
                     current.copy(
-                        searchResults = merged,
-                        nextPageToken = page.nextPageToken,
-                        searchFromCache = page.fromCache,
-                        isLoadingMore = false
+                        newReleases = merged,
+                        newReleasesNextPageToken = page.nextPageToken?.takeIf { it.isNotBlank() },
+                        isLoadingMoreNewReleases = false
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
-                        isLoadingMore = false,
+                        isLoadingMoreNewReleases = false,
                         statusMessage = friendlyErrorMessage(err)
                     )
                 }
