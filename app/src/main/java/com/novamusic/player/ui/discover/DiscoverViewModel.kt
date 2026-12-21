@@ -14,13 +14,16 @@ import com.novamusic.player.data.discover.DiscoverException
 import com.novamusic.player.data.discover.DiscoverFeed
 import com.novamusic.player.data.discover.DiscoverPlaylist
 import com.novamusic.player.data.discover.DiscoverProviderInfo
+import com.novamusic.player.data.discover.DiscoverProviderStatus
 import com.novamusic.player.data.discover.DiscoverRepository
 import com.novamusic.player.data.discover.DiscoverSearchEngine
 import com.novamusic.player.data.discover.DiscoverSearchResults
 import com.novamusic.player.data.discover.DiscoverSearchScope
 import com.novamusic.player.data.discover.DiscoverTab
 import com.novamusic.player.data.discover.DiscoverTrack
+import com.novamusic.player.data.discover.FollowedArtistEntry
 import com.novamusic.player.data.model.PlaylistWithSongs
+import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,6 +41,7 @@ data class DiscoverCollectionDetail(
     val subtitle: String,
     val artworkUrl: String?,
     val isPlaylist: Boolean,
+    val providerId: String = "",
     val tracks: List<DiscoverTrack> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null
@@ -45,17 +49,22 @@ data class DiscoverCollectionDetail(
 
 @Immutable
 data class DiscoverUiState(
-    val selectedTab: DiscoverTab = DiscoverTab.YOUTUBE,
+    val selectedTab: DiscoverTab = DiscoverTab.EXPLORE,
     val providerInfo: DiscoverProviderInfo,
+    val providerStatuses: List<DiscoverProviderStatus> = emptyList(),
+    val disabledProviderIds: Set<String> = emptySet(),
+    val isProvidersSheetOpen: Boolean = false,
     val selectedCategory: DiscoverCategory = DiscoverCategory.ALL,
     val feed: DiscoverFeed? = null,
     val isLoadingFeed: Boolean = false,
+    val isRefreshingFeed: Boolean = false,
     val feedError: String? = null,
     val categoryTracks: List<DiscoverTrack> = emptyList(),
     val categoryHasMore: Boolean = false,
     val categoryNextOffset: Int? = null,
     val isLoadingCategory: Boolean = false,
     val isLoadingMoreCategory: Boolean = false,
+    val recentlyDiscovered: List<DiscoverTrack> = emptyList(),
     val searchQuery: String = "",
     val searchScope: DiscoverSearchScope = DiscoverSearchScope.ALL,
     val searchResults: DiscoverSearchResults? = null,
@@ -63,6 +72,7 @@ data class DiscoverUiState(
     val isLoadingMoreSearch: Boolean = false,
     val searchError: String? = null,
     val recentSearches: List<String> = emptyList(),
+    val followedArtists: List<FollowedArtistEntry> = emptyList(),
     val artistProfile: DiscoverArtistProfile? = null,
     val isLoadingArtistProfile: Boolean = false,
     val isLoadingMoreArtistTracks: Boolean = false,
@@ -71,16 +81,26 @@ data class DiscoverUiState(
     val totalDownloadedBytes: Long = 0L,
     val statusMessage: String? = null,
     val trackPendingPlaylist: DiscoverTrack? = null
-)
+) {
+    val followedArtistKeys: Set<String>
+        get() = followedArtists.map { it.storageKey }.toSet()
+
+    fun isArtistFollowed(artist: DiscoverArtist): Boolean =
+        "${artist.providerId.lowercase().trim()}:${artist.externalId.trim()}" in followedArtistKeys
+}
 
 class DiscoverViewModel(
     private val discoverRepository: DiscoverRepository,
     private val musicRepository: MusicRepository,
-    private val playerManager: AudioPlayerManager
+    private val playerManager: AudioPlayerManager,
+    private val preferencesRepository: PreferencesRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        DiscoverUiState(providerInfo = discoverRepository.provider.info)
+        DiscoverUiState(
+            providerInfo = discoverRepository.provider.info,
+            providerStatuses = discoverRepository.getProviderStatuses(emptySet())
+        )
     )
     val uiState: StateFlow<DiscoverUiState> = _uiState.asStateFlow()
 
@@ -93,12 +113,18 @@ class DiscoverViewModel(
     val playlists: StateFlow<List<PlaylistWithSongs>> = musicRepository.playlistsWithSongs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private var feedJob: Job? = null
     private var searchJob: Job? = null
     private var categoryJob: Job? = null
+    private var loadMoreCategoryJob: Job? = null
+    private var loadMoreSearchJob: Job? = null
     private var artistJob: Job? = null
+    private var loadMoreArtistJob: Job? = null
+    private var searchRequestSeq: Long = 0L
+    private var categoryRequestSeq: Long = 0L
+    private var artistRequestSeq: Long = 0L
 
     init {
-        loadFeed(forceRefresh = false)
         viewModelScope.launch {
             discoverRepository.downloads.collect { items ->
                 val bytes = items
@@ -107,12 +133,46 @@ class DiscoverViewModel(
                 _uiState.update { it.copy(totalDownloadedBytes = bytes) }
             }
         }
+        viewModelScope.launch {
+            discoverRepository.observeRecentlyDiscovered(limit = 16).collect { recent ->
+                _uiState.update { it.copy(recentlyDiscovered = recent) }
+            }
+        }
+        preferencesRepository?.let { prefs ->
+            viewModelScope.launch {
+                prefs.discoverRecentSearches.collect { items ->
+                    _uiState.update { it.copy(recentSearches = items) }
+                }
+            }
+            viewModelScope.launch {
+                prefs.discoverFollowedArtists.collect { entries ->
+                    _uiState.update { it.copy(followedArtists = entries) }
+                }
+            }
+            viewModelScope.launch {
+                prefs.disabledDiscoverProviders.collect { disabled ->
+                    val statuses = discoverRepository.getProviderStatuses(disabled)
+                    _uiState.update {
+                        it.copy(
+                            disabledProviderIds = disabled,
+                            providerStatuses = statuses
+                        )
+                    }
+                }
+            }
+        }
+        loadFeed(forceRefresh = false)
     }
 
     fun selectTab(tab: DiscoverTab) {
         _uiState.update { it.copy(selectedTab = tab) }
         if (tab == DiscoverTab.SEARCH && _uiState.value.searchResults == null && _uiState.value.searchQuery.isBlank()) {
-            executeSearch(query = "", scope = _uiState.value.searchScope, category = _uiState.value.selectedCategory, debounceMs = 0L)
+            executeSearch(
+                query = "",
+                scope = _uiState.value.searchScope,
+                category = _uiState.value.selectedCategory,
+                debounceMs = 0L
+            )
         }
     }
 
@@ -121,29 +181,73 @@ class DiscoverViewModel(
         if (initialQuery.isNotBlank()) {
             onSearchQueryChanged(initialQuery, immediate = true)
         } else if (_uiState.value.searchResults == null) {
-            executeSearch(query = "", scope = _uiState.value.searchScope, category = _uiState.value.selectedCategory, debounceMs = 0L)
+            executeSearch(
+                query = "",
+                scope = _uiState.value.searchScope,
+                category = _uiState.value.selectedCategory,
+                debounceMs = 0L
+            )
+        }
+    }
+
+    fun openProvidersSheet() {
+        val statuses = discoverRepository.getProviderStatuses(_uiState.value.disabledProviderIds)
+        _uiState.update { it.copy(isProvidersSheetOpen = true, providerStatuses = statuses) }
+    }
+
+    fun closeProvidersSheet() {
+        _uiState.update { it.copy(isProvidersSheetOpen = false) }
+    }
+
+    fun toggleProviderEnabled(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            if (preferencesRepository != null) {
+                preferencesRepository.setDiscoverProviderEnabled(providerId, enabled)
+            } else {
+                val updated = _uiState.value.disabledProviderIds.toMutableSet()
+                if (enabled) updated.remove(providerId.lowercase()) else updated.add(providerId.lowercase())
+                _uiState.update {
+                    it.copy(
+                        disabledProviderIds = updated,
+                        providerStatuses = discoverRepository.getProviderStatuses(updated)
+                    )
+                }
+            }
+            if (providerId.lowercase() != "youtube") {
+                loadFeed(forceRefresh = true)
+                if (_uiState.value.selectedTab == DiscoverTab.SEARCH && _uiState.value.searchQuery.isNotBlank()) {
+                    executeSearch(
+                        query = _uiState.value.searchQuery,
+                        scope = _uiState.value.searchScope,
+                        category = _uiState.value.selectedCategory,
+                        debounceMs = 0L
+                    )
+                }
+            }
         }
     }
 
     fun loadFeed(forceRefresh: Boolean = false) {
-        if (!discoverRepository.provider.info.isConfigured) {
+        feedJob?.cancel()
+        feedJob = viewModelScope.launch {
+            val disabled = _uiState.value.disabledProviderIds
+            val hasExisting = _uiState.value.feed != null
             _uiState.update {
                 it.copy(
-                    isLoadingFeed = false,
-                    feedError = discoverRepository.provider.info.setupInstructions
-                        ?: "No online music provider is configured."
+                    isLoadingFeed = !hasExisting,
+                    isRefreshingFeed = hasExisting && forceRefresh,
+                    feedError = if (hasExisting) it.feedError else null
                 )
             }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFeed = true, feedError = null) }
-            discoverRepository.loadFeed(forceRefresh = forceRefresh)
+            discoverRepository.loadFeed(forceRefresh = forceRefresh, disabledProviderIds = disabled)
                 .onSuccess { feed ->
                     _uiState.update {
                         it.copy(
+                            providerInfo = feed.providerInfo,
+                            providerStatuses = discoverRepository.getProviderStatuses(it.disabledProviderIds),
                             feed = feed,
                             isLoadingFeed = false,
+                            isRefreshingFeed = false,
                             feedError = null,
                             categoryTracks = if (it.selectedCategory == DiscoverCategory.ALL) feed.trendingTracks else it.categoryTracks
                         )
@@ -152,7 +256,9 @@ class DiscoverViewModel(
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
+                            providerStatuses = discoverRepository.getProviderStatuses(it.disabledProviderIds),
                             isLoadingFeed = false,
+                            isRefreshingFeed = false,
                             feedError = friendlyErrorMessage(err)
                         )
                     }
@@ -171,22 +277,31 @@ class DiscoverViewModel(
             )
             return
         }
+        categoryJob?.cancel()
+        loadMoreCategoryJob?.cancel()
         if (category == DiscoverCategory.ALL) {
             _uiState.update {
                 it.copy(
                     categoryTracks = it.feed?.trendingTracks.orEmpty(),
                     categoryHasMore = false,
                     categoryNextOffset = null,
-                    isLoadingCategory = false
+                    isLoadingCategory = false,
+                    isLoadingMoreCategory = false
                 )
             }
             return
         }
-        categoryJob?.cancel()
+        val reqId = ++categoryRequestSeq
         categoryJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingCategory = true, feedError = null) }
-            discoverRepository.loadTrendingByCategory(category = category, limit = 20, offset = 0)
+            discoverRepository.loadTrendingByCategory(
+                category = category,
+                limit = 20,
+                offset = 0,
+                disabledProviderIds = _uiState.value.disabledProviderIds
+            )
                 .onSuccess { page ->
+                    if (reqId != categoryRequestSeq) return@onSuccess
                     _uiState.update {
                         it.copy(
                             categoryTracks = page.items,
@@ -197,6 +312,7 @@ class DiscoverViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (reqId != categoryRequestSeq) return@onFailure
                     _uiState.update {
                         it.copy(
                             isLoadingCategory = false,
@@ -211,10 +327,19 @@ class DiscoverViewModel(
         val state = _uiState.value
         val nextOffset = state.categoryNextOffset ?: return
         if (!state.categoryHasMore || state.isLoadingMoreCategory || state.selectedCategory == DiscoverCategory.ALL) return
-        viewModelScope.launch {
+        val activeCategory = state.selectedCategory
+        val reqId = categoryRequestSeq
+        loadMoreCategoryJob?.cancel()
+        loadMoreCategoryJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreCategory = true) }
-            discoverRepository.loadTrendingByCategory(state.selectedCategory, limit = 20, offset = nextOffset)
+            discoverRepository.loadTrendingByCategory(
+                category = activeCategory,
+                limit = 20,
+                offset = nextOffset,
+                disabledProviderIds = _uiState.value.disabledProviderIds
+            )
                 .onSuccess { page ->
+                    if (reqId != categoryRequestSeq) return@onSuccess
                     _uiState.update {
                         it.copy(
                             categoryTracks = DiscoverSearchEngine.mergePaginatedTracks(it.categoryTracks, page.items),
@@ -225,6 +350,7 @@ class DiscoverViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (reqId != categoryRequestSeq) return@onFailure
                     _uiState.update {
                         it.copy(
                             isLoadingMoreCategory = false,
@@ -248,10 +374,7 @@ class DiscoverViewModel(
     fun submitSearch() {
         val q = _uiState.value.searchQuery.trim()
         if (q.isNotEmpty()) {
-            _uiState.update {
-                val updatedRecent = (listOf(q) + it.recentSearches.filterNot { r -> r.equals(q, ignoreCase = true) }).take(8)
-                it.copy(recentSearches = updatedRecent)
-            }
+            persistRecentSearch(q)
         }
         executeSearch(
             query = q,
@@ -259,6 +382,41 @@ class DiscoverViewModel(
             category = _uiState.value.selectedCategory,
             debounceMs = 0L
         )
+    }
+
+    fun removeRecentSearch(query: String) {
+        viewModelScope.launch {
+            if (preferencesRepository != null) {
+                preferencesRepository.removeDiscoverRecentSearch(query)
+            } else {
+                _uiState.update { it.copy(recentSearches = it.recentSearches.filterNot { r -> r.equals(query, true) }) }
+            }
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            if (preferencesRepository != null) {
+                preferencesRepository.clearDiscoverRecentSearches()
+            } else {
+                _uiState.update { it.copy(recentSearches = emptyList()) }
+            }
+        }
+    }
+
+    private fun persistRecentSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        viewModelScope.launch {
+            if (preferencesRepository != null) {
+                preferencesRepository.addDiscoverRecentSearch(trimmed)
+            } else {
+                _uiState.update {
+                    val updated = (listOf(trimmed) + it.recentSearches.filterNot { r -> r.equals(trimmed, true) }).take(10)
+                    it.copy(recentSearches = updated)
+                }
+            }
+        }
     }
 
     fun selectSearchScope(scope: DiscoverSearchScope) {
@@ -273,11 +431,15 @@ class DiscoverViewModel(
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
+        loadMoreSearchJob?.cancel()
         _uiState.update {
             it.copy(
                 searchQuery = "",
                 searchError = null,
-                searchResults = null
+                searchResults = null,
+                isSearching = false,
+                isLoadingMoreSearch = false
             )
         }
         executeSearch(
@@ -295,29 +457,39 @@ class DiscoverViewModel(
         debounceMs: Long
     ) {
         searchJob?.cancel()
+        loadMoreSearchJob?.cancel()
+        val reqId = ++searchRequestSeq
         searchJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             _uiState.update { it.copy(isSearching = true, searchError = null) }
-            discoverRepository.search(query = query, scope = scope, category = category, limit = 25, offset = 0)
+            discoverRepository.search(
+                query = query,
+                scope = scope,
+                category = category,
+                limit = 25,
+                offset = 0,
+                disabledProviderIds = _uiState.value.disabledProviderIds
+            )
                 .onSuccess { results ->
+                    if (reqId != searchRequestSeq) return@onSuccess
+                    val trimmed = query.trim()
+                    if (trimmed.length >= 2 && debounceMs == 0L) {
+                        persistRecentSearch(trimmed)
+                    }
                     _uiState.update {
-                        val trimmed = query.trim()
-                        val updatedRecent = if (trimmed.length >= 2 && debounceMs == 0L) {
-                            (listOf(trimmed) + it.recentSearches.filterNot { r -> r.equals(trimmed, true) }).take(8)
-                        } else {
-                            it.recentSearches
-                        }
                         it.copy(
+                            providerStatuses = discoverRepository.getProviderStatuses(it.disabledProviderIds),
                             searchResults = results,
                             isSearching = false,
-                            searchError = null,
-                            recentSearches = updatedRecent
+                            searchError = null
                         )
                     }
                 }
                 .onFailure { err ->
+                    if (reqId != searchRequestSeq) return@onFailure
                     _uiState.update {
                         it.copy(
+                            providerStatuses = discoverRepository.getProviderStatuses(it.disabledProviderIds),
                             isSearching = false,
                             searchError = friendlyErrorMessage(err)
                         )
@@ -330,15 +502,19 @@ class DiscoverViewModel(
         val current = _uiState.value.searchResults ?: return
         val nextOffset = current.songsNextOffset ?: return
         if (!current.songsHasMore || _uiState.value.isLoadingMoreSearch) return
-        viewModelScope.launch {
+        val reqId = searchRequestSeq
+        loadMoreSearchJob?.cancel()
+        loadMoreSearchJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreSearch = true) }
             discoverRepository.search(
                 query = _uiState.value.searchQuery,
                 scope = DiscoverSearchScope.SONGS,
                 category = _uiState.value.selectedCategory,
                 limit = 25,
-                offset = nextOffset
+                offset = nextOffset,
+                disabledProviderIds = _uiState.value.disabledProviderIds
             ).onSuccess { page ->
+                if (reqId != searchRequestSeq) return@onSuccess
                 _uiState.update { state ->
                     val existing = state.searchResults ?: page
                     state.copy(
@@ -352,6 +528,7 @@ class DiscoverViewModel(
                     )
                 }
             }.onFailure { err ->
+                if (reqId != searchRequestSeq) return@onFailure
                 _uiState.update {
                     it.copy(isLoadingMoreSearch = false, statusMessage = friendlyErrorMessage(err))
                 }
@@ -361,16 +538,20 @@ class DiscoverViewModel(
 
     fun openArtistProfile(artist: DiscoverArtist) {
         artistJob?.cancel()
+        loadMoreArtistJob?.cancel()
+        val reqId = ++artistRequestSeq
         _uiState.update {
             it.copy(
                 artistProfile = DiscoverArtistProfile(artist = artist),
                 isLoadingArtistProfile = true,
+                isLoadingMoreArtistTracks = false,
                 artistProfileError = null
             )
         }
         artistJob = viewModelScope.launch {
             discoverRepository.loadArtistProfile(artist, trackLimit = 40, offset = 0)
                 .onSuccess { profile ->
+                    if (reqId != artistRequestSeq) return@onSuccess
                     _uiState.update {
                         it.copy(
                             artistProfile = profile,
@@ -380,6 +561,7 @@ class DiscoverViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (reqId != artistRequestSeq) return@onFailure
                     _uiState.update {
                         it.copy(
                             isLoadingArtistProfile = false,
@@ -390,14 +572,40 @@ class DiscoverViewModel(
         }
     }
 
+    fun toggleFollowArtist(artist: DiscoverArtist) {
+        val entry = FollowedArtistEntry(
+            providerId = artist.providerId,
+            externalId = artist.externalId,
+            name = artist.name,
+            artworkUrl = artist.artworkUrl
+        )
+        val wasFollowed = _uiState.value.isArtistFollowed(artist)
+        viewModelScope.launch {
+            if (preferencesRepository != null) {
+                preferencesRepository.toggleFollowDiscoverArtist(entry)
+            } else {
+                _uiState.update { state ->
+                    val current = state.followedArtists.toMutableList()
+                    val idx = current.indexOfFirst { it.storageKey == entry.storageKey }
+                    if (idx >= 0) current.removeAt(idx) else current.add(0, entry)
+                    state.copy(followedArtists = current)
+                }
+            }
+            showStatus(if (wasFollowed) "Unfollowed ${artist.name}" else "Following ${artist.name}")
+        }
+    }
+
     fun loadMoreArtistTracks() {
         val profile = _uiState.value.artistProfile ?: return
         val nextOffset = profile.nextTracksOffset ?: return
         if (!profile.hasMoreTracks || _uiState.value.isLoadingMoreArtistTracks) return
-        viewModelScope.launch {
+        val reqId = artistRequestSeq
+        loadMoreArtistJob?.cancel()
+        loadMoreArtistJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreArtistTracks = true) }
             discoverRepository.loadArtistProfile(profile.artist, trackLimit = 40, offset = nextOffset)
                 .onSuccess { nextPage ->
+                    if (reqId != artistRequestSeq) return@onSuccess
                     _uiState.update { state ->
                         val current = state.artistProfile ?: nextPage
                         val merged = DiscoverSearchEngine.mergePaginatedTracks(current.allTracks, nextPage.allTracks)
@@ -416,6 +624,7 @@ class DiscoverViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (reqId != artistRequestSeq) return@onFailure
                     _uiState.update {
                         it.copy(
                             isLoadingMoreArtistTracks = false,
@@ -428,7 +637,16 @@ class DiscoverViewModel(
 
     fun closeArtistProfile() {
         artistJob?.cancel()
-        _uiState.update { it.copy(artistProfile = null, artistProfileError = null, isLoadingArtistProfile = false) }
+        loadMoreArtistJob?.cancel()
+        artistRequestSeq++
+        _uiState.update {
+            it.copy(
+                artistProfile = null,
+                artistProfileError = null,
+                isLoadingArtistProfile = false,
+                isLoadingMoreArtistTracks = false
+            )
+        }
     }
 
     fun openAlbum(album: DiscoverAlbum) {
@@ -439,6 +657,7 @@ class DiscoverViewModel(
                     subtitle = album.artist,
                     artworkUrl = album.artworkUrl,
                     isPlaylist = false,
+                    providerId = album.providerId,
                     tracks = album.embeddedTracks,
                     isLoading = album.embeddedTracks.isEmpty()
                 )
@@ -470,6 +689,28 @@ class DiscoverViewModel(
         }
     }
 
+    fun openAlbumFromTrack(track: DiscoverTrack) {
+        if (track.albumId.isNotBlank()) {
+            openAlbum(
+                DiscoverAlbum(
+                    externalId = track.albumId,
+                    providerId = track.providerId,
+                    title = track.album.ifBlank { "Album" },
+                    artist = track.artist,
+                    artistId = track.artistId,
+                    artworkUrl = track.artworkUrl,
+                    releaseDate = track.releaseDate,
+                    trackCount = 0,
+                    genre = track.genre
+                )
+            )
+        } else if (track.album.isNotBlank() && !track.album.equals("Single", ignoreCase = true)) {
+            onSearchQueryChanged("${track.artist} ${track.album}".trim(), immediate = true)
+        } else {
+            openArtistByName(track.artist)
+        }
+    }
+
     fun openPlaylist(playlist: DiscoverPlaylist) {
         _uiState.update {
             it.copy(
@@ -478,6 +719,7 @@ class DiscoverViewModel(
                     subtitle = playlist.ownerName,
                     artworkUrl = playlist.artworkUrl,
                     isPlaylist = true,
+                    providerId = playlist.providerId,
                     tracks = playlist.embeddedTracks,
                     isLoading = playlist.embeddedTracks.isEmpty()
                 )
@@ -514,6 +756,10 @@ class DiscoverViewModel(
     }
 
     fun playTrack(track: DiscoverTrack, queue: List<DiscoverTrack> = listOf(track)) {
+        if (!track.canStream) {
+            showStatus("Open original source to listen on ${track.providerId.replaceFirstChar { it.uppercase() }}.")
+            return
+        }
         viewModelScope.launch {
             val effectiveQueue = if (queue.any { it.stableSongId == track.stableSongId }) queue else listOf(track) + queue
             val songs = discoverRepository.resolvePlayableSongs(effectiveQueue)
@@ -523,9 +769,14 @@ class DiscoverViewModel(
     }
 
     fun playAll(tracks: List<DiscoverTrack>, shuffle: Boolean = false) {
-        if (tracks.isEmpty()) return
+        val playable = tracks.filter { it.canStream }
+        if (playable.isEmpty()) {
+            showStatus("No directly streamable tracks in this list.")
+            return
+        }
         viewModelScope.launch {
-            val songs = discoverRepository.resolvePlayableSongs(tracks)
+            val songs = discoverRepository.resolvePlayableSongs(playable)
+            if (songs.isEmpty()) return@launch
             val ordered = if (shuffle) songs.shuffled() else songs
             playerManager.playQueue(ordered, startIndex = 0, shuffle = shuffle)
         }
@@ -540,6 +791,10 @@ class DiscoverViewModel(
     }
 
     fun playNext(track: DiscoverTrack) {
+        if (!track.canStream) {
+            showStatus("This metadata-only track can't be queued in ExoPlayer.")
+            return
+        }
         viewModelScope.launch {
             val song = discoverRepository.resolvePlayableSong(track)
             playerManager.playNext(song)
@@ -548,6 +803,10 @@ class DiscoverViewModel(
     }
 
     fun addToQueue(track: DiscoverTrack) {
+        if (!track.canStream) {
+            showStatus("This metadata-only track can't be queued in ExoPlayer.")
+            return
+        }
         viewModelScope.launch {
             val song = discoverRepository.resolvePlayableSong(track)
             playerManager.addToQueue(song)
@@ -626,6 +885,7 @@ class DiscoverViewModel(
         if (trimmed.isEmpty()) return
         val existing = _uiState.value.feed?.popularArtists?.firstOrNull { it.name.equals(trimmed, true) }
             ?: _uiState.value.searchResults?.artists?.firstOrNull { it.name.equals(trimmed, true) }
+            ?: _uiState.value.followedArtists.firstOrNull { it.name.equals(trimmed, true) }?.toDiscoverArtist()
         if (existing != null) {
             openArtistProfile(existing)
         } else {

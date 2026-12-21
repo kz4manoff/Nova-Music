@@ -12,6 +12,7 @@ import com.novamusic.player.data.discover.DiscoverHttpClient
 import com.novamusic.player.data.discover.DiscoverMusicProvider
 import com.novamusic.player.data.discover.DiscoverProviderConfig
 import com.novamusic.player.data.discover.DiscoverProviderFactory
+import com.novamusic.player.data.discover.DiscoverProviderRegistry
 import com.novamusic.player.data.discover.DiscoverRepository
 import com.novamusic.player.data.model.SmartSilenceScope
 import com.novamusic.player.data.preferences.PreferencesRepository
@@ -76,26 +77,19 @@ class AppContainer(context: Context) {
         preferencesRepository = preferencesRepository
     )
     val discoverHttpClient: DiscoverHttpClient = AndroidDiscoverHttpClient(appContext)
+    val discoverProviderConfig: DiscoverProviderConfig = DiscoverProviderConfig(
+        preferredProvider = BuildConfig.DISCOVER_PROVIDER,
+        backendBaseUrl = BuildConfig.DISCOVER_BACKEND_URL,
+        jamendoClientId = BuildConfig.JAMENDO_CLIENT_ID,
+        audiusApiHost = BuildConfig.AUDIUS_API_HOST,
+        audiusApiKey = BuildConfig.AUDIUS_API_KEY,
+        soundCloudClientId = BuildConfig.SOUNDCLOUD_CLIENT_ID,
+        audiomackConsumerKey = BuildConfig.AUDIOMACK_CONSUMER_KEY,
+        spotifyClientId = BuildConfig.SPOTIFY_CLIENT_ID
+    )
     val discoverMusicProvider: DiscoverMusicProvider = DiscoverProviderFactory.create(
-        config = DiscoverProviderConfig(
-            preferredProvider = BuildConfig.DISCOVER_PROVIDER,
-            backendBaseUrl = BuildConfig.DISCOVER_BACKEND_URL,
-            jamendoClientId = BuildConfig.JAMENDO_CLIENT_ID,
-            audiusApiHost = BuildConfig.AUDIUS_API_HOST,
-            audiusApiKey = BuildConfig.AUDIUS_API_KEY
-        ),
+        config = discoverProviderConfig,
         httpClient = discoverHttpClient
-    )
-    val discoverDownloadManager: DiscoverDownloadManager = DiscoverDownloadManager(
-        context = appContext,
-        discoverDao = database.discoverDao(),
-        httpClient = discoverHttpClient
-    )
-    val discoverRepository: DiscoverRepository = DiscoverRepository(
-        provider = discoverMusicProvider,
-        downloadManager = discoverDownloadManager,
-        discoverDao = database.discoverDao(),
-        musicRepository = musicRepository
     )
     val youTubeApiService: YouTubeApiService = YouTubeApiService(
         httpClient = discoverHttpClient,
@@ -107,6 +101,24 @@ class AppContainer(context: Context) {
                 androidCertSha1 = readSigningCertSha1Hex(appContext)
             )
         }
+    )
+    val discoverProviderRegistry: DiscoverProviderRegistry = DiscoverProviderRegistry(
+        primaryProvider = discoverMusicProvider,
+        config = discoverProviderConfig,
+        httpClient = discoverHttpClient,
+        isYouTubeConfigured = { youTubeApiService.isConfigured }
+    )
+    val discoverDownloadManager: DiscoverDownloadManager = DiscoverDownloadManager(
+        context = appContext,
+        discoverDao = database.discoverDao(),
+        httpClient = discoverHttpClient
+    )
+    val discoverRepository: DiscoverRepository = DiscoverRepository(
+        provider = discoverMusicProvider,
+        downloadManager = discoverDownloadManager,
+        discoverDao = database.discoverDao(),
+        musicRepository = musicRepository,
+        providerRegistry = discoverProviderRegistry
     )
     val youTubeRepository: YouTubeRepository = YouTubeRepository(
         apiService = youTubeApiService,

@@ -17,16 +17,31 @@ enum class DiscoverCategory(
     val searchKeyword: String
 ) {
     ALL("All", "", null, ""),
+    MOROCCAN_RAP("Moroccan Rap", "rap", "Hip-Hop/Rap", "moroccan rap"),
     HIP_HOP("Hip-Hop", "hiphop", "Hip-Hop/Rap", "hip hop"),
     RAP("Rap", "rap", "Hip-Hop/Rap", "rap"),
+    TRENDING("Trending", "", null, "trending"),
+    NEW_RELEASES("New Releases", "", null, "new music"),
+    UNDERGROUND("Underground", "underground", "Hip-Hop/Rap", "underground rap"),
     POP("Pop", "pop", "Pop", "pop"),
     RNB("R&B", "rnb", "R&B/Soul", "rnb"),
     ELECTRONIC("Electronic", "electronic", "Electronic", "electronic"),
     AFRO("Afro", "afro", "World", "afrobeats"),
     MOROCCAN("Moroccan Music", "morocco", null, "moroccan"),
-    INTERNATIONAL("International Music", "world", "World", "international");
+    INTERNATIONAL("International", "world", "World", "international");
 
     companion object {
+        /** Primary Discover browse shelf order matching the redesigned experience. */
+        val browseShelfCategories: List<DiscoverCategory> = listOf(
+            MOROCCAN_RAP,
+            HIP_HOP,
+            RAP,
+            TRENDING,
+            NEW_RELEASES,
+            UNDERGROUND,
+            INTERNATIONAL
+        )
+
         val browseCategories: List<DiscoverCategory> = entries.filter { it != ALL }
     }
 }
@@ -40,11 +55,72 @@ enum class DiscoverSearchScope(val label: String) {
 }
 
 enum class DiscoverTab(val label: String) {
+    EXPLORE("Discover"),
     YOUTUBE("YouTube"),
-    EXPLORE("Explore"),
     SEARCH("Search"),
     DOWNLOADS("Downloads")
 }
+
+/**
+ * Search-suggestion-only list for Moroccan Rap discovery.
+ * Never acts as a hardcoded music catalog — tapping a chip executes a real live search.
+ */
+object MoroccanRapSuggestions {
+    val artistNames: List<String> = listOf(
+        "Draganov",
+        "ElGrandeToto",
+        "Stormy",
+        "Dizzy DROS",
+        "7liwa",
+        "Tagne",
+        "Inkonnu",
+        "L7or",
+        "Don Bigg"
+    )
+}
+
+@Immutable
+data class FollowedArtistEntry(
+    val providerId: String,
+    val externalId: String,
+    val name: String,
+    val artworkUrl: String? = null,
+    val followedAtMs: Long = 0L
+) {
+    val storageKey: String
+        get() = "${providerId.lowercase().trim()}:${externalId.trim()}"
+
+    fun toDiscoverArtist(): DiscoverArtist = DiscoverArtist(
+        externalId = externalId,
+        providerId = providerId,
+        name = name,
+        handle = null,
+        artworkUrl = artworkUrl
+    )
+}
+
+enum class DiscoverProviderAvailability {
+    READY,
+    NEEDS_CREDENTIALS,
+    APPROVAL_REQUIRED,
+    METADATA_ONLY,
+    DISABLED
+}
+
+@Immutable
+data class DiscoverProviderStatus(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val availability: DiscoverProviderAvailability,
+    val isConfigured: Boolean,
+    val isEnabled: Boolean,
+    val supportsAudioStreaming: Boolean,
+    val supportsDownloads: Boolean,
+    val requiresApproval: Boolean = false,
+    val setupInstructions: String? = null,
+    val lastError: String? = null
+)
 
 @Immutable
 data class DiscoverProviderInfo(
@@ -53,7 +129,9 @@ data class DiscoverProviderInfo(
     val attributionText: String,
     val requiresUserApiKey: Boolean,
     val isConfigured: Boolean,
-    val setupInstructions: String? = null
+    val setupInstructions: String? = null,
+    val supportsDownloads: Boolean = true,
+    val metadataOnly: Boolean = false
 )
 
 data class DiscoverProviderConfig(
@@ -62,6 +140,9 @@ data class DiscoverProviderConfig(
     val jamendoClientId: String = "",
     val audiusApiHost: String = DEFAULT_AUDIUS_HOST,
     val audiusApiKey: String = "",
+    val soundCloudClientId: String = "",
+    val audiomackConsumerKey: String = "",
+    val spotifyClientId: String = "",
     val appName: String = DEFAULT_APP_NAME
 ) {
     companion object {
@@ -90,7 +171,8 @@ data class DiscoverTrack(
     val releaseDate: String? = null,
     val playCount: Long = 0L,
     val mimeType: String = "audio/mpeg",
-    val fileExtension: String = "mp3"
+    val fileExtension: String = "mp3",
+    val sourceUrl: String? = null
 ) {
     val stableSongId: Long
         get() = DiscoverIdMapper.stableTrackId(providerId, externalId)
@@ -100,6 +182,12 @@ data class DiscoverTrack(
 
     val canDownload: Boolean
         get() = isDownloadAllowed && DiscoverUrlValidator.isSafeHttpsUrl(downloadUrl)
+
+    /** Safe HTTPS original source link for the "Open Original Source" action. */
+    fun resolveOriginalSourceUrl(): String? =
+        listOfNotNull(sourceUrl, licenseUrl)
+            .map { it.trim() }
+            .firstOrNull { DiscoverUrlValidator.isSafeHttpsUrl(it) }
 
     fun toSong(localFilePath: String? = null): Song {
         val localExists = !localFilePath.isNullOrBlank() && runCatching { File(localFilePath).exists() }.getOrDefault(false)
@@ -157,7 +245,8 @@ data class DiscoverAlbum(
     val releaseDate: String?,
     val trackCount: Int,
     val genre: String,
-    val embeddedTracks: List<DiscoverTrack> = emptyList()
+    val embeddedTracks: List<DiscoverTrack> = emptyList(),
+    val sourceUrl: String? = null
 )
 
 @Immutable
@@ -171,7 +260,8 @@ data class DiscoverArtist(
     val trackCount: Int = 0,
     val bio: String? = null,
     val location: String? = null,
-    val isVerified: Boolean = false
+    val isVerified: Boolean = false,
+    val sourceUrl: String? = null
 )
 
 @Immutable
@@ -183,7 +273,8 @@ data class DiscoverPlaylist(
     val artworkUrl: String?,
     val trackCount: Int = 0,
     val description: String? = null,
-    val embeddedTracks: List<DiscoverTrack> = emptyList()
+    val embeddedTracks: List<DiscoverTrack> = emptyList(),
+    val sourceUrl: String? = null
 )
 
 sealed interface DiscoverTopResult {
@@ -379,3 +470,44 @@ object DiscoverUrlValidator {
         return "mp3"
     }
 }
+
+/**
+ * Pure-JVM `org.json` helpers that guard against explicit JSON `null` values and malformed payloads.
+ */
+object DiscoverJsonHelper {
+    fun safeOptString(obj: org.json.JSONObject?, key: String, fallback: String = ""): String {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback
+        return (obj.optString(key, fallback) ?: fallback).let { if (it == "null") fallback else it }
+    }
+
+    fun parseObjectOrThrow(rawJson: String, providerName: String): org.json.JSONObject {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            throw DiscoverException.ApiError(
+                httpCode = 502,
+                message = "$providerName returned an empty response."
+            )
+        }
+        return try {
+            org.json.JSONObject(trimmed)
+        } catch (e: Exception) {
+            throw DiscoverException.ApiError(
+                httpCode = 502,
+                message = "$providerName returned an unexpected response format.",
+                cause = e
+            )
+        }
+    }
+
+    fun providerDisplayLabel(providerId: String): String = when (providerId.lowercase().trim()) {
+        "audius" -> "AUDIUS"
+        "jamendo" -> "JAMENDO"
+        "youtube" -> "YOUTUBE"
+        "soundcloud" -> "SOUNDCLOUD"
+        "audiomack" -> "AUDIOMACK"
+        "spotify" -> "SPOTIFY"
+        "nova_backend" -> "NOVA"
+        else -> providerId.uppercase().ifBlank { "ONLINE" }
+    }
+}
+

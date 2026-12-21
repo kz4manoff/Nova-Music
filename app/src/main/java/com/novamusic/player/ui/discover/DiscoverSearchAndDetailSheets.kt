@@ -23,17 +23,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -41,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -51,9 +59,12 @@ import com.novamusic.player.data.discover.DiscoverArtist
 import com.novamusic.player.data.discover.DiscoverArtistProfile
 import com.novamusic.player.data.discover.DiscoverDownloadItem
 import com.novamusic.player.data.discover.DiscoverPlaylist
+import com.novamusic.player.data.discover.DiscoverProviderAvailability
+import com.novamusic.player.data.discover.DiscoverProviderStatus
 import com.novamusic.player.data.discover.DiscoverSearchScope
 import com.novamusic.player.data.discover.DiscoverTopResult
 import com.novamusic.player.data.discover.DiscoverTrack
+import com.novamusic.player.data.discover.DiscoverUrlValidator
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassCard
 import com.novamusic.player.ui.components.LiquidGlassIconButton
@@ -72,6 +83,8 @@ fun DiscoverSearchContent(
     onSelectScope: (DiscoverSearchScope) -> Unit,
     onSelectCategory: (com.novamusic.player.data.discover.DiscoverCategory) -> Unit,
     onRecentSearchClick: (String) -> Unit,
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
     onRetry: () -> Unit,
     onLoadMoreSongs: () -> Unit,
     onPlayTrack: (DiscoverTrack, List<DiscoverTrack>) -> Unit,
@@ -82,6 +95,7 @@ fun DiscoverSearchContent(
     onOpenArtist: (DiscoverArtist) -> Unit,
     onOpenArtistByName: (String) -> Unit,
     onOpenAlbum: (DiscoverAlbum) -> Unit,
+    onOpenAlbumFromTrack: (DiscoverTrack) -> Unit = {},
     onOpenPlaylist: (DiscoverPlaylist) -> Unit,
     onDownload: (DiscoverTrack) -> Unit,
     onCancelDownload: (Long) -> Unit,
@@ -151,13 +165,17 @@ fun DiscoverSearchContent(
         if (state.searchQuery.isBlank() && state.recentSearches.isNotEmpty()) {
             item(key = "recent_searches") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    DiscoverSectionHeader(title = "Recent Searches")
+                    DiscoverSectionHeader(
+                        title = "Recent Searches",
+                        actionLabel = "Clear",
+                        onAction = onClearRecentSearches
+                    )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(state.recentSearches, key = { it }) { term ->
-                            Box(
+                        items(state.recentSearches, key = { "rec_q_$it" }) { term ->
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
@@ -165,12 +183,25 @@ fun DiscoverSearchContent(
                                         else Color.White.copy(alpha = 0.08f)
                                     )
                                     .clickable { onRecentSearchClick(term) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = term,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove recent search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRemoveRecentSearch(term) }
+                                        .padding(2.dp)
                                 )
                             }
                         }
@@ -179,17 +210,59 @@ fun DiscoverSearchContent(
             }
         }
 
+        if (state.searchQuery.isBlank()) {
+            item(key = "moroccan_rap_suggestions") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DiscoverSectionHeader(
+                        title = "Moroccan Rap Artists",
+                        subtitle = "Tap to search live catalogs"
+                    )
+                    DiscoverMoroccanSuggestionChips(onSelectArtist = onRecentSearchClick)
+                }
+            }
+        }
+
+        // Always surface search error even if stale previous results are displayed.
+        if (state.searchError != null && results != null) {
+            item(key = "search_error_banner") {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.searchError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRetry)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         when {
             state.isSearching && results == null -> {
-                item(key = "search_loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = accent)
-                    }
+                items(6, key = { "search_skel_$it" }) {
+                    DiscoverTrackSkeletonRow()
                 }
             }
             state.searchError != null && results == null -> {
@@ -273,6 +346,7 @@ fun DiscoverSearchContent(
                             onToggleFavorite = { onToggleFavorite(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             onOpenArtist = { onOpenArtistByName(track.artist) },
+                            onOpenAlbum = { onOpenAlbumFromTrack(track) },
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
@@ -548,6 +622,8 @@ fun DiscoverArtistProfileOverlay(
     errorMessage: String?,
     downloadsById: Map<Long, DiscoverDownloadItem>,
     favoriteIds: Set<Long>,
+    isFollowed: Boolean = false,
+    onToggleFollow: () -> Unit = {},
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     onPlayAll: (List<DiscoverTrack>) -> Unit,
@@ -565,9 +641,11 @@ fun DiscoverArtistProfileOverlay(
     onRetryDownload: (DiscoverDownloadItem) -> Unit,
     onDeleteDownload: (Long) -> Unit
 ) {
+    val context = LocalContext.current
     val novaColors = LocalNovaColors.current
     val accent = MaterialTheme.colorScheme.primary
     val artist = profile.artist
+    val safeSourceUrl = artist.sourceUrl?.trim()?.takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
 
     Box(
         modifier = Modifier
@@ -602,8 +680,17 @@ fun DiscoverArtistProfileOverlay(
                         Text(
                             text = "Artist Profile",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (safeSourceUrl != null) {
+                            LiquidGlassIconButton(
+                                icon = Icons.Rounded.OpenInNew,
+                                contentDescription = "Open artist source page",
+                                onClick = { openSafeExternalUrl(context, safeSourceUrl) },
+                                size = 38.dp
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(18.dp))
                     Row(
@@ -645,6 +732,8 @@ fun DiscoverArtistProfileOverlay(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            DiscoverSourceBadge(providerId = artist.providerId)
                             artist.location?.let { loc ->
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -697,7 +786,7 @@ fun DiscoverArtistProfileOverlay(
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LiquidGlassButton(
                             onClick = { onPlayAll(profile.allTracks) },
@@ -707,8 +796,8 @@ fun DiscoverArtistProfileOverlay(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Play All", color = Color.White, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Play", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                         LiquidGlassButton(
@@ -721,13 +810,32 @@ fun DiscoverArtistProfileOverlay(
                                     Icons.Rounded.Shuffle,
                                     contentDescription = null,
                                     tint = if (novaColors.isLight) Color.Black else Color.White,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     "Shuffle",
                                     color = MaterialTheme.colorScheme.onBackground,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        LiquidGlassButton(
+                            onClick = onToggleFollow,
+                            highlighted = isFollowed,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isFollowed) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = if (isFollowed) "Following" else "Follow",
+                                    color = if (isFollowed) Color.White else MaterialTheme.colorScheme.onBackground,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1050,3 +1158,169 @@ fun DiscoverCollectionOverlay(
         }
     }
 }
+
+/**
+ * Transparent Sources / Providers Manager overlay letting users inspect honest credential/approval
+ * states and independently enable or disable each music source without crashing Discover.
+ */
+@Composable
+fun DiscoverProvidersOverlay(
+    statuses: List<DiscoverProviderStatus>,
+    bottomContentPadding: Dp,
+    onToggleProvider: (String, Boolean) -> Unit,
+    onBack: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 12.dp, bottom = bottomContentPadding + 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(key = "prov_header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LiquidGlassIconButton(
+                            icon = Icons.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = onBack,
+                            size = 40.dp
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Music Sources",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "Enable or disable legal discovery providers independently",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+
+            items(statuses, key = { "prov_${it.id}" }) { status ->
+                val badgeText: String
+                val badgeColor: Color
+                when (status.availability) {
+                    DiscoverProviderAvailability.READY -> {
+                        badgeText = "READY"
+                        badgeColor = Color(0xFF4ADE80)
+                    }
+                    DiscoverProviderAvailability.METADATA_ONLY -> {
+                        badgeText = "METADATA ONLY"
+                        badgeColor = Color(0xFF38BDF8)
+                    }
+                    DiscoverProviderAvailability.APPROVAL_REQUIRED -> {
+                        badgeText = "APPROVAL REQUIRED"
+                        badgeColor = Color(0xFFFBBF24)
+                    }
+                    DiscoverProviderAvailability.NEEDS_CREDENTIALS -> {
+                        badgeText = "NEEDS CREDENTIALS"
+                        badgeColor = Color(0xFFF59E0B)
+                    }
+                    DiscoverProviderAvailability.DISABLED -> {
+                        badgeText = "DISABLED"
+                        badgeColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                }
+
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = status.displayName,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(badgeColor.copy(alpha = 0.14f))
+                                            .border(0.6.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            color = badgeColor
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = status.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = status.isEnabled,
+                                onCheckedChange = { enabled -> onToggleProvider(status.id, enabled) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = accent)
+                            )
+                        }
+
+                        if (!status.isConfigured && !status.setupInstructions.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = status.setupInstructions,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFBBF24)
+                            )
+                        }
+                        if (!status.lastError.isNullOrBlank() && status.isEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Last issue: ${status.lastError}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -90,6 +91,7 @@ fun YouTubeTrackItem(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onViewChannelSearch: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -234,8 +236,18 @@ fun YouTubeTrackItem(
                         onToggleFavorite()
                     }
                 )
+                if (onViewChannelSearch != null && item.channelTitle.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("View Artist") },
+                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onViewChannelSearch()
+                        }
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("Open in YouTube App") },
+                    text = { Text("Open Original Source") },
                     leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
                     onClick = {
                         menuExpanded = false

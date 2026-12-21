@@ -12,21 +12,60 @@ import kotlin.math.min
 object DiscoverSearchEngine {
 
     private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
-    private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]+")
+    private val ARABIC_TASHKEEL_REGEX = Regex("[\\u0610-\\u061A\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u0640]+")
+    private val NON_ALNUM_UNICODE_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
     private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val COLLAB_HINT_REGEX = Regex("\\b(feat\\.?|ft\\.?|featuring|prod\\.?|with)\\b", RegexOption.IGNORE_CASE)
 
-    /** Lowercases, strips diacritics, and removes punctuation for resilient matching. */
+    /**
+     * Equivalence groups for common Moroccan rap Latin/French/Arabizi/Arabic spelling variants.
+     * Used strictly for search matching/ranking — never as a fake catalog.
+     */
+    private val ALIAS_GROUPS: List<Set<String>> = listOf(
+        setOf("draganov", "dragnov", "دراجانوف", "دراغانوف"),
+        setOf("elgrandetoto", "el grande toto", "grande toto", "toto", "طوطو", "الكراندي طوطو"),
+        setOf("stormy", "ستورمي"),
+        setOf("dizzydros", "dizzy dros", "dros", "ديزي دروس"),
+        setOf("7liwa", "hliwa", "حليوة"),
+        setOf("tagne", "طاني"),
+        setOf("inkonnu", "inconnu", "انكونو"),
+        setOf("l7or", "lhor", "elhor", "الحر"),
+        setOf("donbigg", "don bigg", "bigg", "دون بيغ", "البيغ")
+    )
+
+    /** Lowercases, strips Latin/Arabic diacritics, unifies Arabic letter forms, and preserves Unicode letters/digits. */
     fun normalize(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
         val decomposed = Normalizer.normalize(trimmed, Normalizer.Form.NFD)
         return decomposed
             .replace(DIACRITICS_REGEX, "")
+            .replace(ARABIC_TASHKEEL_REGEX, "")
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ٱ', 'ا')
+            .replace('ى', 'ي')
+            .replace('ة', 'ه')
             .lowercase()
-            .replace(NON_ALNUM_REGEX, " ")
+            .replace(NON_ALNUM_UNICODE_REGEX, " ")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
+    }
+
+    /** Returns normalized alias variants (including the input itself) for Moroccan rap cross-script matching. */
+    fun expandAliases(raw: String): Set<String> {
+        val norm = normalize(raw)
+        if (norm.isEmpty()) return emptySet()
+        val compact = norm.replace(" ", "")
+        val results = linkedSetOf(norm)
+        for (group in ALIAS_GROUPS) {
+            val normalizedGroup = group.map { normalize(it) }
+            if (normalizedGroup.any { it == norm || it.replace(" ", "") == compact }) {
+                results.addAll(normalizedGroup)
+            }
+        }
+        return results
     }
 
     /** Normalized Levenshtein similarity in [0.0, 1.0]. Fast-paths exact & empty cases. */
@@ -54,14 +93,22 @@ object DiscoverSearchEngine {
 
     /**
      * Computes a relevance score for a candidate string against the user's query,
-     * supporting partial names, prefix hits, token hits, and light spelling typos.
+     * supporting partial names, prefix hits, token hits, Arabic/French/Latin variants, and light spelling typos.
      */
     fun scoreTextMatch(candidate: String, query: String): Double {
         val c = normalize(candidate)
         val q = normalize(query)
         if (c.isEmpty() || q.isEmpty()) return 0.0
         if (c == q) return 100.0
+        val aliases = expandAliases(q)
+        if (aliases.any { it == c }) return 98.0
+        if (aliases.any { it.length >= 3 && c.contains(it) }) return 90.0
         if (c.startsWith(q)) return 88.0 + (q.length.toDouble() / c.length.toDouble()) * 6.0
+
+        val cCompact = c.replace(" ", "")
+        val qCompact = q.replace(" ", "")
+        if (cCompact == qCompact) return 96.0
+        if (qCompact.length >= 4 && cCompact.contains(qCompact)) return 84.0
 
         val cTokens = c.split(" ").filter { it.isNotBlank() }
         val qTokens = q.split(" ").filter { it.isNotBlank() }

@@ -4,29 +4,50 @@ import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.database.dao.DiscoverDao
 import com.novamusic.player.database.entities.DiscoverTrackCacheEntity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates online discovery feeds, debounced/paginated search, artist profiles,
- * TTL caching, personalized recommendations, offline downloads, and local Song resolution.
+ * Coordinates online discovery feeds, multi-provider debounced/paginated search,
+ * artist profiles, TTL caching, in-flight request deduplication, personalized
+ * recommendations, offline downloads, and local Song resolution.
  */
 class DiscoverRepository(
     val provider: DiscoverMusicProvider,
     private val downloadManager: DiscoverDownloadManager,
     private val discoverDao: DiscoverDao,
-    private val musicRepository: MusicRepository
+    private val musicRepository: MusicRepository,
+    val providerRegistry: DiscoverProviderRegistry? = null
 ) {
     private val providerInfo: DiscoverProviderInfo = provider.info
+    private val feedMutex = Mutex()
     private var cachedFeed: DiscoverFeed? = null
+    private var cachedFeedDisabledKey: String = ""
     private val searchCache = ConcurrentHashMap<String, Pair<Long, DiscoverSearchResults>>()
+    private val inFlightSearches = ConcurrentHashMap<String, CompletableDeferred<Result<DiscoverSearchResults>>>()
 
     val downloads: Flow<List<DiscoverDownloadItem>> = downloadManager.downloads
+
+    /** Recently discovered/cached playable tracks (backed by Room cache — zero schema migration). */
+    fun observeRecentlyDiscovered(limit: Int = 16): Flow<List<DiscoverTrack>> =
+        discoverDao.observeCachedTracks().map { entities ->
+            entities.asSequence()
+                .map { it.toTrack() }
+                .filter { it.providerId != "youtube" && it.canStream }
+                .distinctBy { "${it.providerId}:${it.externalId}" }
+                .take(limit)
+                .toList()
+        }
 
     /** All cached or downloaded online tracks mapped to [Song] for Favorites/Playlists resolution. */
     val knownOnlineSongs: Flow<List<Song>> = combine(
@@ -47,42 +68,116 @@ class DiscoverRepository(
         result.values.toList()
     }
 
-    suspend fun loadFeed(forceRefresh: Boolean = false): Result<DiscoverFeed> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val existing = cachedFeed
-        if (!forceRefresh && existing != null && (now - existing.loadedAtMs) < FEED_CACHE_TTL_MS) {
-            return@withContext Result.success(existing)
-        }
-        runCatching {
-            coroutineScope {
-                val featuredDef = async { runCatching { provider.fetchFeaturedTracks(limit = 8) }.getOrDefault(emptyList()) }
-                val trendingDef = async { provider.fetchTrendingTracks(DiscoverCategory.ALL, limit = 20, offset = 0).items }
-                val albumsDef = async { runCatching { provider.fetchPopularAlbums(limit = 12, offset = 0).items }.getOrDefault(emptyList()) }
-                val artistsDef = async { runCatching { provider.fetchPopularArtists(limit = 12, offset = 0).items }.getOrDefault(emptyList()) }
-                val newReleasesDef = async { runCatching { provider.fetchNewReleases(limit = 16, offset = 0).items }.getOrDefault(emptyList()) }
-                val recDef = async { loadRecommendations() }
+    fun getProviderStatuses(disabledProviderIds: Set<String>): List<DiscoverProviderStatus> =
+        providerRegistry?.buildStatusList(disabledProviderIds) ?: listOf(
+            DiscoverProviderStatus(
+                id = provider.info.id,
+                displayName = provider.info.displayName,
+                description = provider.info.attributionText,
+                availability = when {
+                    provider.info.id in disabledProviderIds -> DiscoverProviderAvailability.DISABLED
+                    !provider.info.isConfigured -> DiscoverProviderAvailability.NEEDS_CREDENTIALS
+                    provider.info.metadataOnly -> DiscoverProviderAvailability.METADATA_ONLY
+                    else -> DiscoverProviderAvailability.READY
+                },
+                isConfigured = provider.info.isConfigured,
+                isEnabled = provider.info.id !in disabledProviderIds,
+                supportsAudioStreaming = !provider.info.metadataOnly,
+                supportsDownloads = provider.info.supportsDownloads,
+                setupInstructions = provider.info.setupInstructions
+            )
+        )
 
-                val featured = featuredDef.await()
-                val trending = trendingDef.await()
-                val albums = albumsDef.await()
-                val artists = artistsDef.await()
-                val newReleases = newReleasesDef.await()
-                val (recommended, basis) = recDef.await()
+    private fun resolveFeedProvider(disabledProviderIds: Set<String>): DiscoverMusicProvider {
+        val registry = providerRegistry ?: return provider
+        val active = registry.activeSearchProviders(disabledProviderIds)
+        return active.firstOrNull { !it.info.metadataOnly }
+            ?: active.firstOrNull()
+            ?: UnconfiguredDiscoverProvider(
+                DiscoverProviderInfo(
+                    id = "unconfigured",
+                    displayName = "All Audio Sources Disabled",
+                    attributionText = "Enable Audius or another configured source in Discover Sources.",
+                    requiresUserApiKey = false,
+                    isConfigured = false,
+                    setupInstructions = "Open Sources in Discover and enable at least one audio provider (such as Audius)."
+                )
+            )
+    }
 
-                val allTracks = DiscoverSearchEngine.deduplicateTracks(featured + trending + newReleases + recommended)
-                cacheTracks(allTracks)
+    private fun resolveEntityProvider(providerId: String): DiscoverMusicProvider =
+        providerRegistry?.findAudioProviderById(providerId) ?: provider
 
-                DiscoverFeed(
-                    providerInfo = providerInfo,
-                    featured = featured.ifEmpty { trending.take(5) },
-                    trendingTracks = trending,
-                    popularAlbums = albums,
-                    popularArtists = artists,
-                    newReleases = newReleases,
-                    recommended = recommended,
-                    recommendationBasis = basis,
-                    loadedAtMs = now
-                ).also { cachedFeed = it }
+    suspend fun loadFeed(
+        forceRefresh: Boolean = false,
+        disabledProviderIds: Set<String> = emptySet()
+    ): Result<DiscoverFeed> = withContext(Dispatchers.IO) {
+        val activeProvider = resolveFeedProvider(disabledProviderIds)
+        val disabledKey = disabledProviderIds.sorted().joinToString(",")
+        feedMutex.withLock {
+            val now = System.currentTimeMillis()
+            val existing = cachedFeed
+            if (!forceRefresh && existing != null &&
+                cachedFeedDisabledKey == disabledKey &&
+                (now - existing.loadedAtMs) < FEED_CACHE_TTL_MS
+            ) {
+                return@withContext Result.success(existing)
+            }
+            if (!activeProvider.info.isConfigured) {
+                return@withContext Result.failure(
+                    DiscoverException.ProviderNotConfigured(
+                        activeProvider.info.setupInstructions ?: "No online audio provider is enabled."
+                    )
+                )
+            }
+
+            runCatching {
+                coroutineScope {
+                    val featuredDef = async {
+                        runCatching { activeProvider.fetchFeaturedTracks(limit = 8) }.getOrDefault(emptyList())
+                    }
+                    val trendingDef = async {
+                        activeProvider.fetchTrendingTracks(DiscoverCategory.ALL, limit = 20, offset = 0).items
+                    }
+                    val albumsDef = async {
+                        runCatching { activeProvider.fetchPopularAlbums(limit = 12, offset = 0).items }.getOrDefault(emptyList())
+                    }
+                    val artistsDef = async {
+                        runCatching { activeProvider.fetchPopularArtists(limit = 12, offset = 0).items }.getOrDefault(emptyList())
+                    }
+                    val newReleasesDef = async {
+                        runCatching { activeProvider.fetchNewReleases(limit = 16, offset = 0).items }.getOrDefault(emptyList())
+                    }
+                    val recDef = async { loadRecommendations(activeProvider) }
+
+                    val featured = featuredDef.await()
+                    val trending = trendingDef.await()
+                    val albums = albumsDef.await()
+                    val artists = artistsDef.await()
+                    val newReleases = newReleasesDef.await()
+                    val (recommended, basis) = recDef.await()
+
+                    val allTracks = DiscoverSearchEngine.deduplicateTracks(featured + trending + newReleases + recommended)
+                    cacheTracks(allTracks)
+                    providerRegistry?.clearError(activeProvider.info.id)
+
+                    DiscoverFeed(
+                        providerInfo = activeProvider.info,
+                        featured = featured.ifEmpty { trending.take(5) },
+                        trendingTracks = trending,
+                        popularAlbums = albums,
+                        popularArtists = artists,
+                        newReleases = newReleases,
+                        recommended = recommended,
+                        recommendationBasis = basis,
+                        loadedAtMs = now
+                    ).also {
+                        cachedFeed = it
+                        cachedFeedDisabledKey = disabledKey
+                    }
+                }
+            }.onFailure { err ->
+                providerRegistry?.recordError(activeProvider.info.id, err.message)
             }
         }
     }
@@ -90,12 +185,17 @@ class DiscoverRepository(
     suspend fun loadTrendingByCategory(
         category: DiscoverCategory,
         limit: Int = 20,
-        offset: Int = 0
+        offset: Int = 0,
+        disabledProviderIds: Set<String> = emptySet()
     ): Result<DiscoverPageResult<DiscoverTrack>> = withContext(Dispatchers.IO) {
+        val activeProvider = resolveFeedProvider(disabledProviderIds)
         runCatching {
-            val page = provider.fetchTrendingTracks(category = category, limit = limit, offset = offset)
+            val page = activeProvider.fetchTrendingTracks(category = category, limit = limit, offset = offset)
             cacheTracks(page.items)
+            providerRegistry?.clearError(activeProvider.info.id)
             page
+        }.onFailure { err ->
+            providerRegistry?.recordError(activeProvider.info.id, err.message)
         }
     }
 
@@ -104,113 +204,161 @@ class DiscoverRepository(
         scope: DiscoverSearchScope = DiscoverSearchScope.ALL,
         category: DiscoverCategory = DiscoverCategory.ALL,
         limit: Int = 25,
-        offset: Int = 0
+        offset: Int = 0,
+        disabledProviderIds: Set<String> = emptySet()
     ): Result<DiscoverSearchResults> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        val cacheKey = "${trimmed.lowercase()}|${scope.name}|${category.name}|$offset|$limit"
+        val disabledKey = disabledProviderIds.sorted().joinToString(",")
+        val cacheKey = "${DiscoverSearchEngine.normalize(trimmed)}|${scope.name}|${category.name}|$offset|$limit|$disabledKey"
         val now = System.currentTimeMillis()
         searchCache[cacheKey]?.let { (ts, cached) ->
             if (now - ts < SEARCH_CACHE_TTL_MS) return@withContext Result.success(cached)
         }
 
-        runCatching {
-            coroutineScope {
-                val needSongs = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.SONGS
-                val needArtists = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.ARTISTS
-                val needAlbums = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.ALBUMS
-                val needPlaylists = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.PLAYLISTS
+        val activeProviders = providerRegistry?.activeSearchProviders(disabledProviderIds)
+            ?: listOf(provider).filter { it.info.isConfigured && it.info.id !in disabledProviderIds }
 
-                val songsDef = async {
-                    if (needSongs) provider.searchTracks(trimmed, category, limit, offset)
-                    else DiscoverPageResult(emptyList(), null, false)
-                }
-                val artistsDef = async {
-                    if (needArtists && trimmed.isNotEmpty()) {
-                        runCatching { provider.searchArtists(trimmed, limit = 16, offset = offset) }
-                            .getOrDefault(DiscoverPageResult(emptyList(), null, false))
-                    } else if (needArtists && category == DiscoverCategory.ALL) {
-                        runCatching { provider.fetchPopularArtists(limit = 12, offset = offset) }
-                            .getOrDefault(DiscoverPageResult(emptyList(), null, false))
-                    } else {
-                        DiscoverPageResult(emptyList(), null, false)
-                    }
-                }
-                val albumsDef = async {
-                    if (needAlbums && (trimmed.isNotEmpty() || offset == 0)) {
-                        runCatching {
-                            if (trimmed.isNotEmpty()) provider.searchAlbums(trimmed, limit = 16, offset = offset)
-                            else provider.fetchPopularAlbums(limit = 12, offset = offset)
-                        }.getOrDefault(DiscoverPageResult(emptyList(), null, false))
-                    } else {
-                        DiscoverPageResult(emptyList(), null, false)
-                    }
-                }
-                val playlistsDef = async {
-                    if (needPlaylists && trimmed.isNotEmpty()) {
-                        runCatching { provider.searchPlaylists(trimmed, limit = 12, offset = offset) }
-                            .getOrDefault(DiscoverPageResult(emptyList(), null, false))
-                    } else {
-                        DiscoverPageResult(emptyList(), null, false)
-                    }
-                }
-
-                val songsPage = songsDef.await()
-                val artistsPage = artistsDef.await()
-                val albumsPage = albumsDef.await()
-                val playlistsPage = playlistsDef.await()
-
-                val rankedSongs = DiscoverSearchEngine.rankTracks(songsPage.items, trimmed)
-                val rankedArtists = DiscoverSearchEngine.rankArtists(artistsPage.items, trimmed)
-                val uniqueAlbums = DiscoverSearchEngine.deduplicateAlbums(albumsPage.items)
-                val uniquePlaylists = DiscoverSearchEngine.deduplicatePlaylists(playlistsPage.items)
-
-                val topResult = DiscoverSearchEngine.selectTopResult(
-                    query = trimmed,
-                    artists = rankedArtists,
-                    songs = rankedSongs,
-                    albums = uniqueAlbums,
-                    playlists = uniquePlaylists
+        if (activeProviders.isEmpty()) {
+            return@withContext Result.failure(
+                DiscoverException.ProviderNotConfigured(
+                    "All music sources are disabled or unconfigured. Enable a source in Discover Sources."
                 )
+            )
+        }
 
-                val primaryArtistName = (topResult as? DiscoverTopResult.ArtistResult)?.artist?.name ?: trimmed
-                val collabs = if (primaryArtistName.isNotBlank()) {
-                    rankedSongs.filter { DiscoverSearchEngine.isCollaboration(it, primaryArtistName) }
-                } else {
-                    emptyList()
-                }
-                val relatedArtists = if (topResult is DiscoverTopResult.ArtistResult) {
-                    DiscoverSearchEngine.filterRelatedArtists(
-                        candidates = rankedArtists,
-                        targetArtistId = topResult.artist.externalId,
-                        targetArtistName = topResult.artist.name,
-                        limit = 10
+        // Deduplicate concurrent identical requests.
+        val deferred = CompletableDeferred<Result<DiscoverSearchResults>>()
+        val existingInFlight = inFlightSearches.putIfAbsent(cacheKey, deferred)
+        if (existingInFlight != null) {
+            return@withContext existingInFlight.await()
+        }
+
+        try {
+            val result = runCatching {
+                coroutineScope {
+                    val needSongs = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.SONGS
+                    val needArtists = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.ARTISTS
+                    val needAlbums = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.ALBUMS
+                    val needPlaylists = scope == DiscoverSearchScope.ALL || scope == DiscoverSearchScope.PLAYLISTS
+
+                    // Query each active provider in isolation so one failure never crashes Discover.
+                    val perProviderResults = activeProviders.map { prov ->
+                        async {
+                            val songsRes = if (needSongs) {
+                                runCatching { prov.searchTracks(trimmed, category, limit, offset) }
+                            } else {
+                                Result.success(DiscoverPageResult(emptyList(), null, false))
+                            }
+                            val artistsRes = if (needArtists && trimmed.isNotEmpty()) {
+                                runCatching { prov.searchArtists(trimmed, limit = 14, offset = offset) }
+                            } else if (needArtists && category == DiscoverCategory.ALL) {
+                                runCatching { prov.fetchPopularArtists(limit = 12, offset = offset) }
+                            } else {
+                                Result.success(DiscoverPageResult(emptyList(), null, false))
+                            }
+                            val albumsRes = if (needAlbums && (trimmed.isNotEmpty() || offset == 0)) {
+                                runCatching {
+                                    if (trimmed.isNotEmpty()) prov.searchAlbums(trimmed, limit = 14, offset = offset)
+                                    else prov.fetchPopularAlbums(limit = 12, offset = offset)
+                                }
+                            } else {
+                                Result.success(DiscoverPageResult(emptyList(), null, false))
+                            }
+                            val playlistsRes = if (needPlaylists && trimmed.isNotEmpty()) {
+                                runCatching { prov.searchPlaylists(trimmed, limit = 12, offset = offset) }
+                            } else {
+                                Result.success(DiscoverPageResult(emptyList(), null, false))
+                            }
+
+                            val firstErr = songsRes.exceptionOrNull()
+                                ?: artistsRes.exceptionOrNull()
+                                ?: albumsRes.exceptionOrNull()
+                                ?: playlistsRes.exceptionOrNull()
+                            if (firstErr != null && songsRes.isFailure) {
+                                providerRegistry?.recordError(prov.info.id, firstErr.message)
+                            } else {
+                                providerRegistry?.clearError(prov.info.id)
+                            }
+                            ProviderSearchBucket(
+                                songs = songsRes.getOrNull() ?: DiscoverPageResult(emptyList(), null, false),
+                                artists = artistsRes.getOrNull() ?: DiscoverPageResult(emptyList(), null, false),
+                                albums = albumsRes.getOrNull() ?: DiscoverPageResult(emptyList(), null, false),
+                                playlists = playlistsRes.getOrNull() ?: DiscoverPageResult(emptyList(), null, false),
+                                primaryError = songsRes.exceptionOrNull()
+                            )
+                        }
+                    }.awaitAll()
+
+                    val combinedSongs = perProviderResults.flatMap { it.songs.items }
+                    val combinedArtists = perProviderResults.flatMap { it.artists.items }
+                    val combinedAlbums = perProviderResults.flatMap { it.albums.items }
+                    val combinedPlaylists = perProviderResults.flatMap { it.playlists.items }
+
+                    val allFailed = perProviderResults.all { it.primaryError != null } &&
+                        combinedSongs.isEmpty() && combinedArtists.isEmpty() &&
+                        combinedAlbums.isEmpty() && combinedPlaylists.isEmpty()
+                    if (allFailed) {
+                        throw perProviderResults.firstNotNullOfOrNull { it.primaryError }
+                            ?: DiscoverException.ApiError(500, "Unable to load search results.")
+                    }
+
+                    val rankedSongs = DiscoverSearchEngine.rankTracks(combinedSongs, trimmed)
+                    val rankedArtists = DiscoverSearchEngine.rankArtists(combinedArtists, trimmed)
+                    val uniqueAlbums = DiscoverSearchEngine.deduplicateAlbums(combinedAlbums)
+                    val uniquePlaylists = DiscoverSearchEngine.deduplicatePlaylists(combinedPlaylists)
+
+                    val topResult = DiscoverSearchEngine.selectTopResult(
+                        query = trimmed,
+                        artists = rankedArtists,
+                        songs = rankedSongs,
+                        albums = uniqueAlbums,
+                        playlists = uniquePlaylists
                     )
-                } else {
-                    emptyList()
+
+                    val primaryArtistName = (topResult as? DiscoverTopResult.ArtistResult)?.artist?.name ?: trimmed
+                    val collabs = if (primaryArtistName.isNotBlank()) {
+                        rankedSongs.filter { DiscoverSearchEngine.isCollaboration(it, primaryArtistName) }
+                    } else {
+                        emptyList()
+                    }
+                    val relatedArtists = if (topResult is DiscoverTopResult.ArtistResult) {
+                        DiscoverSearchEngine.filterRelatedArtists(
+                            candidates = rankedArtists,
+                            targetArtistId = topResult.artist.externalId,
+                            targetArtistName = topResult.artist.name,
+                            limit = 10
+                        )
+                    } else {
+                        emptyList()
+                    }
+
+                    cacheTracks(rankedSongs)
+
+                    DiscoverSearchResults(
+                        query = trimmed,
+                        category = category,
+                        topResult = topResult,
+                        songs = rankedSongs,
+                        artists = rankedArtists,
+                        albums = uniqueAlbums,
+                        playlists = uniquePlaylists,
+                        collaborations = collabs,
+                        relatedArtists = relatedArtists,
+                        songsHasMore = perProviderResults.any { it.songs.hasMore },
+                        songsNextOffset = perProviderResults.mapNotNull { it.songs.nextOffset }.maxOrNull(),
+                        albumsHasMore = perProviderResults.any { it.albums.hasMore },
+                        albumsNextOffset = perProviderResults.mapNotNull { it.albums.nextOffset }.maxOrNull(),
+                        playlistsHasMore = perProviderResults.any { it.playlists.hasMore },
+                        playlistsNextOffset = perProviderResults.mapNotNull { it.playlists.nextOffset }.maxOrNull(),
+                        artistsHasMore = perProviderResults.any { it.artists.hasMore },
+                        artistsNextOffset = perProviderResults.mapNotNull { it.artists.nextOffset }.maxOrNull()
+                    ).also { searchCache[cacheKey] = now to it }
                 }
-
-                cacheTracks(rankedSongs)
-
-                DiscoverSearchResults(
-                    query = trimmed,
-                    category = category,
-                    topResult = topResult,
-                    songs = rankedSongs,
-                    artists = rankedArtists,
-                    albums = uniqueAlbums,
-                    playlists = uniquePlaylists,
-                    collaborations = collabs,
-                    relatedArtists = relatedArtists,
-                    songsHasMore = songsPage.hasMore,
-                    songsNextOffset = songsPage.nextOffset,
-                    albumsHasMore = albumsPage.hasMore,
-                    albumsNextOffset = albumsPage.nextOffset,
-                    playlistsHasMore = playlistsPage.hasMore,
-                    playlistsNextOffset = playlistsPage.nextOffset,
-                    artistsHasMore = artistsPage.hasMore,
-                    artistsNextOffset = artistsPage.nextOffset
-                ).also { searchCache[cacheKey] = now to it }
             }
+            deferred.complete(result)
+            result
+        } finally {
+            inFlightSearches.remove(cacheKey, deferred)
         }
     }
 
@@ -219,24 +367,27 @@ class DiscoverRepository(
         trackLimit: Int = 40,
         offset: Int = 0
     ): Result<DiscoverArtistProfile> = withContext(Dispatchers.IO) {
+        val targetProvider = resolveEntityProvider(artist.providerId)
         runCatching {
-            val profile = provider.fetchArtistProfile(artist, trackLimit = trackLimit, offset = offset)
+            val profile = targetProvider.fetchArtistProfile(artist, trackLimit = trackLimit, offset = offset)
             cacheTracks(profile.allTracks + profile.collaborations + profile.singles)
             profile
         }
     }
 
     suspend fun loadAlbumTracks(album: DiscoverAlbum): Result<List<DiscoverTrack>> = withContext(Dispatchers.IO) {
+        val targetProvider = resolveEntityProvider(album.providerId)
         runCatching {
-            val tracks = provider.fetchAlbumTracks(album)
+            val tracks = targetProvider.fetchAlbumTracks(album)
             cacheTracks(tracks)
             tracks
         }
     }
 
     suspend fun loadPlaylistTracks(playlist: DiscoverPlaylist): Result<List<DiscoverTrack>> = withContext(Dispatchers.IO) {
+        val targetProvider = resolveEntityProvider(playlist.providerId)
         runCatching {
-            val tracks = provider.fetchPlaylistTracks(playlist)
+            val tracks = targetProvider.fetchPlaylistTracks(playlist)
             cacheTracks(tracks)
             tracks
         }
@@ -250,10 +401,11 @@ class DiscoverRepository(
 
     suspend fun resolvePlayableSongs(tracks: List<DiscoverTrack>): List<Song> = withContext(Dispatchers.IO) {
         cacheTracks(tracks)
-        tracks.map { track ->
-            val localPath = downloadManager.getLocalFilePath(track.stableSongId)
-            track.toSong(localFilePath = localPath)
-        }
+        tracks.filter { it.canStream || downloadManager.getLocalFilePath(it.stableSongId) != null }
+            .map { track ->
+                val localPath = downloadManager.getLocalFilePath(track.stableSongId)
+                track.toSong(localFilePath = localPath)
+            }
     }
 
     suspend fun startDownload(track: DiscoverTrack): Result<Unit> = withContext(Dispatchers.IO) {
@@ -281,7 +433,7 @@ class DiscoverRepository(
         }
     }
 
-    private suspend fun loadRecommendations(): Pair<List<DiscoverTrack>, String?> {
+    private suspend fun loadRecommendations(activeProvider: DiscoverMusicProvider): Pair<List<DiscoverTrack>, String?> {
         val historyMap = runCatching { musicRepository.getPlaybackHistoryMap() }.getOrDefault(emptyMap())
         val favoriteIds = runCatching { musicRepository.getFavoriteSongIdSet() }.getOrDefault(emptySet())
         val localSongs = musicRepository.allSongs.value.associateBy { it.id }
@@ -315,7 +467,7 @@ class DiscoverRepository(
         }
 
         val rawRecs = runCatching {
-            provider.fetchRecommendations(topGenres, topArtists, limit = 18)
+            activeProvider.fetchRecommendations(topGenres, topArtists, limit = 18)
         }.getOrDefault(emptyList())
         val ranked = DiscoverSearchEngine.rankRecommendations(rawRecs, topGenres, topArtists)
         val basis = buildString {
@@ -327,6 +479,14 @@ class DiscoverRepository(
         }
         return ranked to basis
     }
+
+    private data class ProviderSearchBucket(
+        val songs: DiscoverPageResult<DiscoverTrack>,
+        val artists: DiscoverPageResult<DiscoverArtist>,
+        val albums: DiscoverPageResult<DiscoverAlbum>,
+        val playlists: DiscoverPageResult<DiscoverPlaylist>,
+        val primaryError: Throwable?
+    )
 
     companion object {
         private const val FEED_CACHE_TTL_MS = 5 * 60 * 1000L

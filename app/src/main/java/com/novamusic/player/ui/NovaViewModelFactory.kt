@@ -44,7 +44,8 @@ class NovaViewModelFactory(
                 DiscoverViewModel(
                     discoverRepository = container.discoverRepository,
                     musicRepository = container.musicRepository,
-                    playerManager = container.audioPlayerManager
+                    playerManager = container.audioPlayerManager,
+                    preferencesRepository = container.preferencesRepository
                 ) as T
             }
             modelClass.isAssignableFrom(YouTubeViewModel::class.java) -> {

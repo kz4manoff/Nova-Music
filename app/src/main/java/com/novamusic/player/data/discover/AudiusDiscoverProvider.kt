@@ -55,8 +55,15 @@ class AudiusDiscoverProvider(
         limit: Int,
         offset: Int
     ): DiscoverPageResult<DiscoverTrack> {
-        if (category == DiscoverCategory.MOROCCAN || category == DiscoverCategory.RAP) {
+        if (category == DiscoverCategory.MOROCCAN ||
+            category == DiscoverCategory.MOROCCAN_RAP ||
+            category == DiscoverCategory.RAP ||
+            category == DiscoverCategory.UNDERGROUND
+        ) {
             return searchTracks(query = category.searchKeyword, category = DiscoverCategory.ALL, limit = limit, offset = offset)
+        }
+        if (category == DiscoverCategory.NEW_RELEASES) {
+            return fetchNewReleases(limit = limit, offset = offset)
         }
         val params = linkedMapOf(
             "time" to "month",
@@ -339,7 +346,7 @@ class AudiusDiscoverProvider(
             requestedLimit: Int,
             offset: Int
         ): DiscoverPageResult<DiscoverTrack> {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Audius")
             val arr = root.optJSONArray("data") ?: JSONArray()
             val encodedApp = URLEncoder.encode(appName, "UTF-8")
             val cleanBase = host.trimEnd('/')
@@ -366,6 +373,12 @@ class AudiusDiscoverProvider(
                     null
                 }
 
+                val permalink = obj.safeOptString("permalink").trim().takeIf { it.isNotEmpty() }
+                    ?.let { path ->
+                        if (path.startsWith("https://")) path else "https://audius.co/${path.trimStart('/')}"
+                    }
+                    ?.takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
+
                 items.add(
                     DiscoverTrack(
                         externalId = trackId,
@@ -386,7 +399,8 @@ class AudiusDiscoverProvider(
                         releaseDate = obj.safeOptString("release_date").trim().takeIf { it.isNotEmpty() },
                         playCount = obj.optLong("play_count", 0L).coerceAtLeast(0L),
                         mimeType = "audio/mpeg",
-                        fileExtension = "mp3"
+                        fileExtension = "mp3",
+                        sourceUrl = permalink
                     )
                 )
             }
@@ -406,7 +420,7 @@ class AudiusDiscoverProvider(
             offset: Int,
             onlyAlbums: Boolean = false
         ): DiscoverPageResult<DiscoverAlbum> {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Audius")
             val arr = root.optJSONArray("data") ?: JSONArray()
             val items = ArrayList<DiscoverAlbum>(arr.length())
             for (i in 0 until arr.length()) {
@@ -453,7 +467,7 @@ class AudiusDiscoverProvider(
             requestedLimit: Int,
             offset: Int
         ): DiscoverPageResult<DiscoverPlaylist> {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Audius")
             val arr = root.optJSONArray("data") ?: JSONArray()
             val items = ArrayList<DiscoverPlaylist>(arr.length())
             for (i in 0 until arr.length()) {
@@ -489,7 +503,7 @@ class AudiusDiscoverProvider(
         }
 
         internal fun parseSingleArtist(rawJson: String): DiscoverArtist? {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Audius")
             val obj = root.optJSONObject("data") ?: return null
             return parseArtistObject(obj)
         }
@@ -499,7 +513,7 @@ class AudiusDiscoverProvider(
             requestedLimit: Int,
             offset: Int
         ): DiscoverPageResult<DiscoverArtist> {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Audius")
             val arr = root.optJSONArray("data") ?: JSONArray()
             val items = ArrayList<DiscoverArtist>(arr.length())
             for (i in 0 until arr.length()) {
@@ -517,17 +531,19 @@ class AudiusDiscoverProvider(
         private fun parseArtistObject(obj: JSONObject): DiscoverArtist? {
             val id = obj.safeOptString("id").trim()
             if (id.isEmpty()) return null
+            val rawHandle = obj.safeOptString("handle").trim().takeIf { it.isNotEmpty() }
             return DiscoverArtist(
                 externalId = id,
                 providerId = PROVIDER_ID,
                 name = obj.safeOptString("name").trim().ifBlank { "Artist" },
-                handle = obj.safeOptString("handle").trim().takeIf { it.isNotEmpty() }?.let { "@$it" },
+                handle = rawHandle?.let { "@$it" },
                 artworkUrl = extractBestArtwork(obj.optJSONObject("profile_picture")),
                 followerCount = obj.optLong("follower_count", 0L).coerceAtLeast(0L),
                 trackCount = obj.optInt("track_count", 0).coerceAtLeast(0),
                 bio = obj.safeOptString("bio").trim().takeIf { it.isNotEmpty() },
                 location = obj.safeOptString("location").trim().takeIf { it.isNotEmpty() },
-                isVerified = obj.optBoolean("is_verified", false)
+                isVerified = obj.optBoolean("is_verified", false),
+                sourceUrl = rawHandle?.let { "https://audius.co/$it" }
             )
         }
 

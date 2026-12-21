@@ -30,13 +30,19 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,18 +71,251 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import com.novamusic.player.data.discover.DiscoverAlbum
 import com.novamusic.player.data.discover.DiscoverArtist
 import com.novamusic.player.data.discover.DiscoverCategory
 import com.novamusic.player.data.discover.DiscoverDownloadItem
 import com.novamusic.player.data.discover.DiscoverDownloadStatus
+import com.novamusic.player.data.discover.DiscoverJsonHelper
 import com.novamusic.player.data.discover.DiscoverPlaylist
 import com.novamusic.player.data.discover.DiscoverTrack
+import com.novamusic.player.data.discover.DiscoverUrlValidator
+import com.novamusic.player.data.discover.MoroccanRapSuggestions
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassCard
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.utils.FormatUtils
+
+fun openSafeExternalUrl(context: android.content.Context, rawUrl: String?) {
+    val safe = rawUrl?.trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) } ?: run {
+        Toast.makeText(context, "Source link unavailable", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "No app found to open link", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun DiscoverSourceBadge(
+    providerId: String,
+    modifier: Modifier = Modifier
+) {
+    val normalized = providerId.lowercase().trim()
+    val tint = when (normalized) {
+        "youtube" -> Color(0xFFFF3B5C)
+        "audius" -> Color(0xFFB388FF)
+        "jamendo" -> Color(0xFF4ADE80)
+        "soundcloud" -> Color(0xFFFF7A33)
+        "audiomack" -> Color(0xFFFFB020)
+        "spotify" -> Color(0xFF1DB954)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(0.6.dp, tint.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = DiscoverJsonHelper.providerDisplayLabel(normalized),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp
+            ),
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun DiscoverBrowseCategoryGrid(
+    selectedCategory: DiscoverCategory,
+    onSelectCategory: (DiscoverCategory) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val novaColors = LocalNovaColors.current
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(DiscoverCategory.browseShelfCategories, key = { "browse_${it.name}" }) { category ->
+            val selected = category == selectedCategory
+            val cardTint = when (category) {
+                DiscoverCategory.MOROCCAN_RAP -> Color(0xFFE11D48)
+                DiscoverCategory.HIP_HOP -> Color(0xFF7C3AED)
+                DiscoverCategory.RAP -> Color(0xFFEA580C)
+                DiscoverCategory.TRENDING -> Color(0xFF0284C7)
+                DiscoverCategory.NEW_RELEASES -> Color(0xFF059669)
+                DiscoverCategory.UNDERGROUND -> Color(0xFF64748B)
+                else -> Color(0xFF2563EB)
+            }
+            val icon = when (category) {
+                DiscoverCategory.MOROCCAN_RAP -> Icons.Rounded.GraphicEq
+                DiscoverCategory.HIP_HOP -> Icons.Rounded.Headphones
+                DiscoverCategory.RAP -> Icons.Rounded.MusicNote
+                DiscoverCategory.TRENDING -> Icons.Rounded.TrendingUp
+                DiscoverCategory.NEW_RELEASES -> Icons.Rounded.NewReleases
+                DiscoverCategory.UNDERGROUND -> Icons.Rounded.Album
+                else -> Icons.Rounded.Public
+            }
+            Box(
+                modifier = Modifier
+                    .width(136.dp)
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = if (selected) {
+                                listOf(accent.copy(alpha = 0.92f), cardTint.copy(alpha = 0.85f))
+                            } else {
+                                listOf(
+                                    cardTint.copy(alpha = if (novaColors.isLight) 0.18f else 0.28f),
+                                    if (novaColors.isLight) Color.White.copy(alpha = 0.78f) else Color(0xFF14151A)
+                                )
+                            }
+                        )
+                    )
+                    .border(
+                        width = if (selected) 1.dp else 0.75.dp,
+                        color = if (selected) Color.White.copy(alpha = 0.55f) else cardTint.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onSelectCategory(category) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) Color.White.copy(alpha = 0.95f) else cardTint,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .align(Alignment.TopEnd)
+                )
+                Text(
+                    text = category.label,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    ),
+                    color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DiscoverMoroccanSuggestionChips(
+    onSelectArtist: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val novaColors = LocalNovaColors.current
+    val accent = MaterialTheme.colorScheme.primary
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(MoroccanRapSuggestions.artistNames, key = { "sug_$it" }) { artistName ->
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        if (novaColors.isLight) Color.White.copy(alpha = 0.78f)
+                        else Color.White.copy(alpha = 0.07f)
+                    )
+                    .border(0.75.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+                    .clickable { onSelectArtist(artistName) }
+                    .padding(horizontal = 13.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = artistName,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DiscoverTrackSkeletonRow(modifier: Modifier = Modifier) {
+    val blockColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.08f)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(blockColor)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(blockColor)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(11.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(blockColor.copy(alpha = 0.05f))
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(blockColor.copy(alpha = 0.06f))
+        )
+    }
+}
+
+@Composable
+fun DiscoverCardSkeletonRow(modifier: Modifier = Modifier) {
+    val blockColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.08f)
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(3) {
+            Box(
+                modifier = Modifier
+                    .width(260.dp)
+                    .height(152.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(blockColor)
+            )
+        }
+    }
+}
 
 @Composable
 fun DiscoverArtwork(
@@ -380,22 +619,32 @@ fun DiscoverTrackRow(
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onOpenArtist: () -> Unit,
+    onOpenAlbum: (() -> Unit)? = null,
     onDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onRetryDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
     val accent = MaterialTheme.colorScheme.primary
     val isOffline = downloadItem?.isAvailableOffline == true
     val isDownloading = downloadItem?.status == DiscoverDownloadStatus.DOWNLOADING
     val isFailed = downloadItem?.status == DiscoverDownloadStatus.FAILED
+    val originalSourceUrl = remember(track.sourceUrl, track.licenseUrl) { track.resolveOriginalSourceUrl() }
+    val isMetadataOnly = !track.canStream && !isOffline
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .clickable {
+                if (isMetadataOnly && originalSourceUrl != null) {
+                    openSafeExternalUrl(context, originalSourceUrl)
+                } else {
+                    onPlay()
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -414,15 +663,27 @@ fun DiscoverTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (isOffline) Icons.Rounded.CloudDone else Icons.Rounded.Wifi,
-                    contentDescription = if (isOffline) "Offline" else "Online stream",
-                    tint = if (isOffline) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                DiscoverSourceBadge(providerId = track.providerId)
+                if (isOffline) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDone,
+                        contentDescription = "Offline",
+                        tint = Color(0xFF4ADE80),
+                        modifier = Modifier.size(12.dp)
+                    )
+                } else if (track.canStream) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = "Online stream",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
                 Text(
                     text = buildString {
                         append(track.artist)
@@ -434,7 +695,8 @@ fun DiscoverTrackRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
             }
         }
@@ -491,6 +753,19 @@ fun DiscoverTrackRow(
                     )
                 }
             }
+            isMetadataOnly -> {
+                IconButton(
+                    onClick = { openSafeExternalUrl(context, originalSourceUrl) },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = "Open original source",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
             else -> {
                 IconButton(onClick = onPlay, modifier = Modifier.size(36.dp)) {
                     Icon(
@@ -516,32 +791,34 @@ fun DiscoverTrackRow(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false }
             ) {
+                if (!isMetadataOnly) {
+                    DropdownMenuItem(
+                        text = { Text("Play") },
+                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPlay()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Play Next") },
+                        leadingIcon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPlayNext()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to Queue") },
+                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onAddToQueue()
+                        }
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("Play") },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlay()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Play Next") },
-                    leadingIcon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlayNext()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Add to Queue") },
-                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToQueue()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") },
+                    text = { Text(if (isFavorite) "Remove Favorite" else "Favorite") },
                     leadingIcon = {
                         Icon(
                             if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -569,6 +846,26 @@ fun DiscoverTrackRow(
                         onOpenArtist()
                     }
                 )
+                if (onOpenAlbum != null && (track.albumId.isNotBlank() || !track.album.equals("Single", ignoreCase = true))) {
+                    DropdownMenuItem(
+                        text = { Text("View Album") },
+                        leadingIcon = { Icon(Icons.Rounded.Album, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenAlbum()
+                        }
+                    )
+                }
+                if (originalSourceUrl != null) {
+                    DropdownMenuItem(
+                        text = { Text("Open Original Source") },
+                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            openSafeExternalUrl(context, originalSourceUrl)
+                        }
+                    )
+                }
                 when {
                     isOffline -> DropdownMenuItem(
                         text = { Text("Remove Offline Copy") },

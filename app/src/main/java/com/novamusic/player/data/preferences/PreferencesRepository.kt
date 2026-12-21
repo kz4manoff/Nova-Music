@@ -28,9 +28,12 @@ import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.model.ThemeMode
 import com.novamusic.player.audio.SmartSilenceConfig
 import com.novamusic.player.audio.TrackTransitionEngine
+import com.novamusic.player.data.discover.FollowedArtistEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_preferences")
 
@@ -203,6 +206,10 @@ class PreferencesRepository(private val context: Context) {
         val LAST_BROADCAST_REG_HTTP_CODE = intPreferencesKey("last_broadcast_reg_http_code")
         val LAST_BROADCAST_REG_RESPONSE = stringPreferencesKey("last_broadcast_reg_response")
         val LAST_BROADCAST_REG_ATTEMPT_MS = longPreferencesKey("last_broadcast_reg_attempt_ms")
+
+        val DISCOVER_RECENT_SEARCHES = stringPreferencesKey("discover_recent_searches_json")
+        val DISCOVER_FOLLOWED_ARTISTS = stringPreferencesKey("discover_followed_artists_json")
+        val DISCOVER_DISABLED_PROVIDERS = stringSetPreferencesKey("discover_disabled_providers")
     }
 
     val appSettings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -688,5 +695,127 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveLastBroadcastMessageId(messageId: String) {
         if (messageId.isBlank()) return
         context.dataStore.edit { it[Keys.LAST_BROADCAST_MESSAGE_ID] = messageId.trim() }
+    }
+
+    // ---- Discover Persistence (DataStore — zero Room schema migration required) ----
+
+    val discoverRecentSearches: Flow<List<String>> = context.dataStore.data.map { prefs ->
+        decodeStringList(prefs[Keys.DISCOVER_RECENT_SEARCHES])
+    }
+
+    val discoverFollowedArtists: Flow<List<FollowedArtistEntry>> = context.dataStore.data.map { prefs ->
+        decodeFollowedArtists(prefs[Keys.DISCOVER_FOLLOWED_ARTISTS])
+    }
+
+    val disabledDiscoverProviders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: emptySet()
+    }
+
+    suspend fun addDiscoverRecentSearch(query: String, maxItems: Int = 10) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DISCOVER_RECENT_SEARCHES])
+            val updated = (listOf(cleaned) + current.filterNot { it.equals(cleaned, ignoreCase = true) })
+                .take(maxItems)
+            prefs[Keys.DISCOVER_RECENT_SEARCHES] = encodeStringList(updated)
+        }
+    }
+
+    suspend fun removeDiscoverRecentSearch(query: String) {
+        val cleaned = query.trim()
+        context.dataStore.edit { prefs ->
+            val updated = decodeStringList(prefs[Keys.DISCOVER_RECENT_SEARCHES])
+                .filterNot { it.equals(cleaned, ignoreCase = true) }
+            prefs[Keys.DISCOVER_RECENT_SEARCHES] = encodeStringList(updated)
+        }
+    }
+
+    suspend fun clearDiscoverRecentSearches() {
+        context.dataStore.edit { it.remove(Keys.DISCOVER_RECENT_SEARCHES) }
+    }
+
+    suspend fun toggleFollowDiscoverArtist(entry: FollowedArtistEntry) {
+        context.dataStore.edit { prefs ->
+            val current = decodeFollowedArtists(prefs[Keys.DISCOVER_FOLLOWED_ARTISTS]).toMutableList()
+            val existingIndex = current.indexOfFirst { it.storageKey == entry.storageKey }
+            if (existingIndex >= 0) {
+                current.removeAt(existingIndex)
+            } else {
+                current.add(0, entry.copy(followedAtMs = System.currentTimeMillis()))
+            }
+            prefs[Keys.DISCOVER_FOLLOWED_ARTISTS] = encodeFollowedArtists(current.take(200))
+        }
+    }
+
+    suspend fun setDiscoverProviderEnabled(providerId: String, enabled: Boolean) {
+        val key = providerId.lowercase().trim()
+        if (key.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val disabled = (prefs[Keys.DISCOVER_DISABLED_PROVIDERS] ?: emptySet()).toMutableSet()
+            if (enabled) {
+                disabled.remove(key)
+            } else {
+                disabled.add(key)
+            }
+            prefs[Keys.DISCOVER_DISABLED_PROVIDERS] = disabled
+        }
+    }
+
+    private fun encodeStringList(items: List<String>): String = JSONArray().apply {
+        items.forEach { put(it) }
+    }.toString()
+
+    private fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val value = arr.optString(i, "").trim()
+                    if (value.isNotEmpty() && value != "null") add(value)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeFollowedArtists(entries: List<FollowedArtistEntry>): String = JSONArray().apply {
+        entries.forEach { entry ->
+            put(
+                JSONObject().apply {
+                    put("providerId", entry.providerId)
+                    put("externalId", entry.externalId)
+                    put("name", entry.name)
+                    put("artworkUrl", entry.artworkUrl ?: JSONObject.NULL)
+                    put("followedAtMs", entry.followedAtMs)
+                }
+            )
+        }
+    }.toString()
+
+    private fun decodeFollowedArtists(raw: String?): List<FollowedArtistEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val providerId = obj.optString("providerId", "").trim()
+                    val externalId = obj.optString("externalId", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (providerId.isEmpty() || externalId.isEmpty() || name.isEmpty()) continue
+                    val artwork = if (obj.isNull("artworkUrl")) null else obj.optString("artworkUrl", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+                    add(
+                        FollowedArtistEntry(
+                            providerId = providerId,
+                            externalId = externalId,
+                            name = name,
+                            artworkUrl = artwork,
+                            followedAtMs = obj.optLong("followedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

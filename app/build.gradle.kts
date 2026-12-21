@@ -38,11 +38,11 @@ val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
 
 val resolvedVersionCode = (findProperty("NOVA_VERSION_CODE") as String?)?.toIntOrNull()
     ?: System.getenv("NOVA_VERSION_CODE")?.toIntOrNull()
-    ?: 31
+    ?: 32
 
 val resolvedVersionName = (findProperty("NOVA_VERSION_NAME") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.3.1"
+    ?: "1.3.2"
 
 val resolvedUpdateConfigUrl = (findProperty("NOVA_UPDATE_CONFIG_URL") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("NOVA_UPDATE_CONFIG_URL")?.takeIf { it.isNotBlank() }
@@ -86,6 +86,21 @@ val resolvedYouTubeRegionCode = System.getenv("YOUTUBE_REGION_CODE")?.takeIf { i
     ?: (findProperty("YOUTUBE_REGION_CODE") as String?)?.takeIf { it.isNotBlank() }?.trim()
     ?: "MA"
 
+val resolvedSoundCloudClientId = System.getenv("SOUNDCLOUD_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("SOUNDCLOUD_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("SOUNDCLOUD_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedAudiomackConsumerKey = System.getenv("AUDIOMACK_CONSUMER_KEY")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("AUDIOMACK_CONSUMER_KEY")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("AUDIOMACK_CONSUMER_KEY") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedSpotifyClientId = System.getenv("SPOTIFY_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("SPOTIFY_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("SPOTIFY_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
 base {
     archivesName.set("NOVA-MUSIC-v$resolvedVersionName")
 }
@@ -111,6 +126,9 @@ android {
         buildConfigField("String", "AUDIUS_API_KEY", "\"${resolvedAudiusApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "YOUTUBE_API_KEY", "\"${resolvedYouTubeApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         buildConfigField("String", "YOUTUBE_REGION_CODE", "\"${resolvedYouTubeRegionCode.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SOUNDCLOUD_CLIENT_ID", "\"${resolvedSoundCloudClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "AUDIOMACK_CONSUMER_KEY", "\"${resolvedAudiomackConsumerKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"${resolvedSpotifyClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

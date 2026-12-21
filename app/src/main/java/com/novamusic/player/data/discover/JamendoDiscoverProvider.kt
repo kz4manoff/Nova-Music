@@ -61,10 +61,12 @@ class JamendoDiscoverProvider(
             "include" to "musicinfo+licenses"
         )
         if (category != DiscoverCategory.ALL) {
-            if (category == DiscoverCategory.MOROCCAN) {
-                params["search"] = "morocco"
-            } else {
-                params["tags"] = category.jamendoTag
+            when (category) {
+                DiscoverCategory.MOROCCAN -> params["search"] = "morocco"
+                DiscoverCategory.MOROCCAN_RAP -> params["search"] = "morocco rap"
+                DiscoverCategory.TRENDING -> { /* default popularity_week */ }
+                DiscoverCategory.NEW_RELEASES -> params["order"] = "releasedate_desc"
+                else -> if (category.jamendoTag.isNotBlank()) params["tags"] = category.jamendoTag
             }
         }
         return parseTracksPage(httpClient.getJson(buildUrl("/tracks/", params)), limit, offset)
@@ -269,10 +271,12 @@ class JamendoDiscoverProvider(
             params["search"] = trimmed
         }
         if (category != DiscoverCategory.ALL) {
-            if (category == DiscoverCategory.MOROCCAN) {
-                params["search"] = listOf(trimmed, "morocco").filter { it.isNotBlank() }.joinToString(" ")
-            } else {
-                params["tags"] = category.jamendoTag
+            when (category) {
+                DiscoverCategory.MOROCCAN -> params["search"] = listOf(trimmed, "morocco").filter { it.isNotBlank() }.joinToString(" ")
+                DiscoverCategory.MOROCCAN_RAP -> params["search"] = listOf(trimmed, "morocco rap").filter { it.isNotBlank() }.joinToString(" ")
+                DiscoverCategory.TRENDING -> params["order"] = "popularity_week"
+                DiscoverCategory.NEW_RELEASES -> params["order"] = "releasedate_desc"
+                else -> if (category.jamendoTag.isNotBlank()) params["tags"] = category.jamendoTag
             }
         }
         return parseTracksPage(httpClient.getJson(buildUrl("/tracks/", params)), limit, offset)
@@ -353,7 +357,7 @@ class JamendoDiscoverProvider(
             requestedLimit: Int,
             offset: Int
         ): DiscoverPageResult<DiscoverTrack> {
-            val root = JSONObject(rawJson)
+            val root = DiscoverJsonHelper.parseObjectOrThrow(rawJson, "Jamendo")
             val headers = root.optJSONObject("headers")
             if (headers != null && headers.safeOptString("status") == "failed") {
                 val errorMsg = headers.safeOptString("error_message").ifBlank { "Jamendo API request failed." }
@@ -417,7 +421,8 @@ class JamendoDiscoverProvider(
                 licenseUrl = licenseUrl,
                 releaseDate = obj.safeOptString("releasedate").trim().takeIf { it.isNotEmpty() },
                 mimeType = "audio/mpeg",
-                fileExtension = "mp3"
+                fileExtension = "mp3",
+                sourceUrl = obj.safeOptString("shareurl").trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) }
             )
         }
 
