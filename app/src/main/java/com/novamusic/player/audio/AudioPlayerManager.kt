@@ -23,6 +23,8 @@ import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.preferences.AppSettings
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.data.youtube.YouTubeUrlBuilder
+import com.novamusic.player.data.youtube.YouTubeVideoItem
 import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.service.MusicService
 import com.novamusic.player.service.PlaybackSessionContract
@@ -75,6 +77,9 @@ class AudioPlayerManager(
     private var youTubePlaybackHandler: ((Song, List<Song>) -> Unit)? = null
 
     @Volatile
+    private var youTubeItemsPlaybackHandler: ((List<YouTubeVideoItem>, Int) -> Unit)? = null
+
+    @Volatile
     private var youTubeQueueHandler: ((Song, Boolean) -> Unit)? = null
 
     fun bindWidgetCoordinator(coordinator: NovaWidgetCoordinator) {
@@ -91,6 +96,57 @@ class AudioPlayerManager(
     ) {
         youTubePlaybackHandler = onPlay
         youTubeQueueHandler = onQueue
+    }
+
+    fun bindYouTubeItemsHandler(handler: (List<YouTubeVideoItem>, Int) -> Unit) {
+        youTubeItemsPlaybackHandler = handler
+    }
+
+    /**
+     * Plays YouTube items exclusively through the official embedded YouTube IFrame Player API.
+     * Pauses ExoPlayer and clears any stale direct-audio resolution state so sources never collide.
+     */
+    fun playYouTubeItems(items: List<YouTubeVideoItem>, startIndex: Int = 0) {
+        val validItems = items.filter { YouTubeUrlBuilder.isValidVideoId(it.videoId) }
+        if (validItems.isEmpty()) {
+            _playerState.value = _playerState.value.copy(
+                isResolvingStream = false,
+                isBuffering = false,
+                isReconnecting = false,
+                streamUnavailableReason = null,
+                missingStreamCredentials = emptyList(),
+                playbackError = "This YouTube video cannot be played because its video ID is invalid."
+            )
+            return
+        }
+        clearTransientStreamState()
+        pausePlayback()
+        val target = items.getOrNull(startIndex.coerceIn(0, items.lastIndex))
+        val safeIndex = target?.let { t ->
+            validItems.indexOfFirst { it.videoId == t.videoId }.takeIf { it >= 0 }
+        } ?: startIndex.coerceIn(0, validItems.lastIndex)
+        val handler = youTubeItemsPlaybackHandler
+        if (handler != null) {
+            handler(validItems, safeIndex)
+        } else {
+            _playerState.value = _playerState.value.copy(
+                playbackError = "Official YouTube player is not ready. Please try again."
+            )
+        }
+    }
+
+    /** Cancels in-flight stream resolution and clears stale error banners when switching sources. */
+    fun clearTransientStreamState() {
+        streamResolutionJob?.cancel()
+        lastDiscoverQuery = null
+        _playerState.value = _playerState.value.copy(
+            isResolvingStream = false,
+            isReconnecting = false,
+            playbackError = null,
+            streamUnavailableReason = null,
+            missingStreamCredentials = emptyList(),
+            externalWatchUrl = null
+        )
     }
 
     /** Used by MusicService to skip crossfade when sleep timer will stop after current track. */
@@ -356,6 +412,25 @@ class AudioPlayerManager(
      * Never extracts YouTube audio, never invents MP3 URLs, and never fakes playback.
      */
     fun playDiscoverTrack(query: TrackAudioQuery) {
+        if (PlaybackSourcePolicy.isYouTubeSource(query.sourceProviderId)) {
+            if (!YouTubeUrlBuilder.isValidVideoId(query.externalId)) {
+                clearTransientStreamState()
+                _playerState.value = _playerState.value.copy(
+                    playbackError = "This YouTube video cannot be played because its video ID is invalid."
+                )
+                return
+            }
+            val ytItem = YouTubeVideoItem(
+                videoId = query.externalId.trim(),
+                title = query.title.ifBlank { "YouTube Video" },
+                channelTitle = query.artist.ifBlank { "YouTube" },
+                thumbnailUrl = query.artworkUrl ?: YouTubeUrlBuilder.fallbackThumbnailUrl(query.externalId),
+                durationMs = query.durationMs.coerceAtLeast(0L)
+            )
+            playYouTubeItems(listOf(ytItem), startIndex = 0)
+            return
+        }
+
         streamResolutionJob?.cancel()
         lastDiscoverQuery = query
         pausePlayback()
@@ -410,8 +485,8 @@ class AudioPlayerManager(
             _playerState.value = _playerState.value.copy(
                 isResolvingStream = false,
                 isBuffering = false,
-                streamUnavailableReason = "No licensed online audio source resolver is configured.",
-                missingStreamCredentials = listOf("Audius (public DRM-free API)", "Jamendo (NOVA_JAMENDO_CLIENT_ID)"),
+                streamUnavailableReason = "No authorized direct-audio streaming provider is configured for this track.",
+                missingStreamCredentials = emptyList(),
                 externalWatchUrl = query.externalWatchUrl
             )
             return
@@ -482,14 +557,29 @@ class AudioPlayerManager(
     }
 
     fun playSong(song: Song, queue: List<Song> = listOf(song)) {
-        if (song.isYouTubeTrack) {
+        val targetEngine = PlaybackSourcePolicy.routeTrack(
+            sourceProvider = song.sourceProvider,
+            uriScheme = song.uri.scheme,
+            isDownloaded = song.isDownloaded
+        )
+        if (targetEngine == PlaybackEngine.YOUTUBE_EMBEDDED_FOREGROUND) {
+            clearTransientStreamState()
             pausePlayback()
-            youTubePlaybackHandler?.invoke(song, queue.filter { it.isYouTubeTrack })
+            val ytQueue = queue.filter { it.isYouTubeTrack }
+            val handler = youTubePlaybackHandler
+            if (handler != null) {
+                handler(song, ytQueue)
+            } else {
+                _playerState.value = _playerState.value.copy(
+                    playbackError = "Official YouTube player is not ready. Please try again."
+                )
+            }
             return
         }
-        if (!PlaybackSourcePolicy.supportsTrueBackgroundPlayback(song.isYouTubeTrack, song.uri.scheme)) {
+        if (targetEngine != PlaybackEngine.EXOPLAYER_BACKGROUND) {
+            clearTransientStreamState()
             _playerState.value = _playerState.value.copy(
-                playbackError = "This audio source is not supported for background playback."
+                playbackError = "This audio source cannot be played directly in the audio player."
             )
             return
         }
@@ -498,7 +588,11 @@ class AudioPlayerManager(
             lastDiscoverQuery = null
         }
         val safeQueue = queue.filter {
-            PlaybackSourcePolicy.supportsTrueBackgroundPlayback(it.isYouTubeTrack, it.uri.scheme)
+            PlaybackSourcePolicy.routeTrack(
+                sourceProvider = it.sourceProvider,
+                uriScheme = it.uri.scheme,
+                isDownloaded = it.isDownloaded
+            ) == PlaybackEngine.EXOPLAYER_BACKGROUND
         }
         val effectiveQueue = if (safeQueue.any { it.id == song.id }) safeQueue else listOf(song) + safeQueue
         registerSongs(effectiveQueue)
@@ -549,13 +643,21 @@ class AudioPlayerManager(
         if (songs.isEmpty()) return
         val requestedSong = songs.getOrNull(startIndex.coerceIn(0, songs.lastIndex))
         if (requestedSong != null && requestedSong.isYouTubeTrack) {
+            clearTransientStreamState()
             pausePlayback()
             youTubePlaybackHandler?.invoke(requestedSong, songs.filter { it.isYouTubeTrack })
             return
         }
-        val exoSongs = songs.filterNot { it.isYouTubeTrack }
+        val exoSongs = songs.filter {
+            PlaybackSourcePolicy.routeTrack(
+                sourceProvider = it.sourceProvider,
+                uriScheme = it.uri.scheme,
+                isDownloaded = it.isDownloaded
+            ) == PlaybackEngine.EXOPLAYER_BACKGROUND
+        }
         if (exoSongs.isEmpty()) {
             val firstYt = songs.firstOrNull { it.isYouTubeTrack } ?: return
+            clearTransientStreamState()
             pausePlayback()
             youTubePlaybackHandler?.invoke(firstYt, songs.filter { it.isYouTubeTrack })
             return

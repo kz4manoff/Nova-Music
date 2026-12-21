@@ -11,7 +11,6 @@ import com.novamusic.player.audio.AudioOutputManager
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
 import com.novamusic.player.audio.LyricsParser
-import com.novamusic.player.audio.TrackAudioQuery
 import com.novamusic.player.data.model.ArtworkStyle
 import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioRoutingUiState
@@ -115,8 +114,11 @@ class PlayerViewModel(
     fun moveQueueItem(from: Int, to: Int) = playerManager.moveQueueItem(from, to)
     fun playNext(song: Song) = playerManager.playNext(song)
     fun addToQueue(song: Song) = playerManager.addToQueue(song)
-    fun playDiscoverItem(item: YouTubeVideoItem) =
-        playerManager.playDiscoverTrack(TrackAudioQuery.fromYouTube(item))
+    fun playDiscoverItem(item: YouTubeVideoItem, queue: List<YouTubeVideoItem> = listOf(item)) {
+        val effective = if (queue.any { it.videoId == item.videoId }) queue else listOf(item) + queue
+        val idx = effective.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
+        playerManager.playYouTubeItems(effective, idx)
+    }
     fun retryCurrentStream() = playerManager.retryCurrentStream()
 
     fun openExternalWatchUrl(context: Context, url: String) {

@@ -312,6 +312,15 @@ class LicensedAudioSourceResolver(
     }
 
     override suspend fun resolve(query: TrackAudioQuery): AudioSourceResolution {
+        if (PlaybackSourcePolicy.isYouTubeSource(query.sourceProviderId)) {
+            return AudioSourceResolution.Unavailable(
+                query = query,
+                reason = "YouTube tracks play through the official YouTube player rather than the direct-audio resolver.",
+                missingCredentials = emptyList(),
+                externalWatchUrl = query.externalWatchUrl
+            )
+        }
+
         val requirements = getProviderRequirements()
         val missing = requirements.filterNot { it.isConfigured }
         val disabled = disabledProviderIdsProvider().map { it.lowercase().trim() }.toSet()
@@ -337,7 +346,7 @@ class LicensedAudioSourceResolver(
         if (candidateProviders.isEmpty()) {
             return AudioSourceResolution.Unavailable(
                 query = query,
-                reason = "YouTube Data API v3 only supplies search metadata (not direct audio streams). Enable a licensed streaming provider such as Audius or configure provider credentials below.",
+                reason = "No authorized direct-audio streaming provider is currently enabled for this track.",
                 missingCredentials = missing,
                 externalWatchUrl = query.externalWatchUrl
             )
@@ -390,7 +399,7 @@ class LicensedAudioSourceResolver(
         }
         return AudioSourceResolution.Unavailable(
             query = query,
-            reason = "No matching licensed direct audio stream was found for \"${query.title}\". YouTube Data API v3 provides metadata only and NOVA MUSIC does not extract YouTube audio.$errorSuffix",
+            reason = "No matching authorized direct audio stream was found for \"${query.title}\".$errorSuffix",
             missingCredentials = missing,
             externalWatchUrl = query.externalWatchUrl
         )

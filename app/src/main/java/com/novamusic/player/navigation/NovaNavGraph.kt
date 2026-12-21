@@ -244,6 +244,13 @@ fun NovaMainAppShell(
         }
     }
 
+    LaunchedEffect(youTubePlaybackRequest?.startedAtMs, youTubePlaybackRequest?.currentItem?.videoId) {
+        if (youTubePlaybackRequest != null) {
+            nowPlayingCollapseProgress = 0f
+            showNowPlaying = false
+        }
+    }
+
     LaunchedEffect(playerState.currentSong?.id, playerState.isPlaying) {
         val currentId = playerState.currentSong?.id
         if (currentId == null) {
@@ -574,10 +581,10 @@ fun NovaMainAppShell(
                                 }
                             },
                             bottomContentPadding = miniPlayerHeight,
-                            onPlayDiscoverTrack = { item, _ ->
-                                youTubeViewModel.dismissPlayer()
-                                showNowPlaying = true
-                                playerViewModel.playDiscoverItem(item)
+                            onPlayDiscoverTrack = { item, queue ->
+                                nowPlayingCollapseProgress = 0f
+                                showNowPlaying = false
+                                youTubeViewModel.playVideo(item, queue)
                             }
                         )
                     }

@@ -1,12 +1,19 @@
 package com.novamusic.player.audio
 
+import com.novamusic.player.data.discover.AudiusDiscoverProvider
+import com.novamusic.player.data.discover.DiscoverHttpClient
+import com.novamusic.player.data.discover.DiscoverProviderConfig
+import com.novamusic.player.data.discover.DiscoverProviderRegistry
 import com.novamusic.player.data.discover.DiscoverTrack
+import com.novamusic.player.data.discover.DownloadedFileInfo
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class LicensedAudioSourceResolverTest {
 
@@ -106,5 +113,52 @@ class LicensedAudioSourceResolverTest {
         assertEquals(1_500L, StreamingRetryPolicy.retryDelayMs(1))
         assertEquals(3_000L, StreamingRetryPolicy.retryDelayMs(2))
         assertEquals(6_000L, StreamingRetryPolicy.retryDelayMs(3))
+    }
+
+    @Test
+    fun `resolver short-circuits youtube tracks without requiring Jamendo, SoundCloud, or Audiomack`() = runBlocking {
+        var networkCalls = 0
+        val failingClient = object : DiscoverHttpClient {
+            override fun isNetworkAvailable(): Boolean = true
+            override suspend fun getJson(url: String, headers: Map<String, String>): String {
+                networkCalls++
+                error("Unexpected network call for YouTube track: $url")
+            }
+
+            override suspend fun downloadFile(
+                url: String,
+                destinationFile: File,
+                headers: Map<String, String>,
+                onProgress: (Long, Long) -> Unit
+            ): DownloadedFileInfo = error("Unexpected download call: $url")
+        }
+        val registry = DiscoverProviderRegistry(
+            primaryProvider = AudiusDiscoverProvider(failingClient),
+            config = DiscoverProviderConfig(preferredProvider = "none"),
+            httpClient = failingClient,
+            isYouTubeConfigured = { true }
+        )
+        val resolver = LicensedAudioSourceResolver(
+            providerRegistry = registry,
+            disabledProviderIdsProvider = { setOf("audius", "jamendo", "soundcloud", "audiomack", "spotify", "nova_backend") }
+        )
+
+        val result = resolver.resolve(
+            TrackAudioQuery(
+                title = "Draganov - Morocco",
+                artist = "Draganov",
+                sourceProviderId = "youtube",
+                externalId = "dQw4w9WgXcQ",
+                durationMs = 210_000L
+            )
+        )
+
+        assertTrue(result is AudioSourceResolution.Unavailable)
+        val unavailable = result as AudioSourceResolution.Unavailable
+        assertTrue(unavailable.missingCredentials.isEmpty())
+        assertFalse(unavailable.reason.contains("NOVA_JAMENDO_CLIENT_ID"))
+        assertFalse(unavailable.reason.contains("SOUNDCLOUD_CLIENT_ID"))
+        assertFalse(unavailable.reason.contains("AUDIOMACK_CONSUMER_KEY"))
+        assertEquals(0, networkCalls)
     }
 }

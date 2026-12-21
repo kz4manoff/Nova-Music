@@ -1,0 +1,35 @@
+name = "nova-music-streaming"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[vars]
+# Comma-separated allowed browser origins for authenticated Admin routes (never use "*" for credentials).
+ALLOWED_ORIGINS = "https://nova-website-1tg.pages.dev,http://localhost:3000"
+# Public HTTPS origin of this Worker (used to build signed stream and cover URLs).
+# Replace with your deployed workers.dev or custom domain.
+PUBLIC_BASE_URL = "https://nova-music-streaming.YOUR_SUBDOMAIN.workers.dev"
+# Lifetime in seconds for signed progressive streaming URLs (default: 4 hours).
+STREAM_URL_TTL_SECONDS = "14400"
+# Keep "false" in production once your first admin account has been configured or ADMIN_PASSWORD_HASH secret is set.
+ALLOW_ADMIN_SETUP = "false"
+
+# Cloudflare R2 bucket storing authorized audio files and cover artwork.
+# Create with: npx wrangler r2 bucket create nova-music-audio
+[[r2_buckets]]
+binding = "MUSIC_BUCKET"
+bucket_name = "nova-music-audio"
+
+# Cloudflare D1 database storing track metadata, artists, albums, and admin sessions.
+# Create with: npx wrangler d1 create nova-music-db
+# Then replace database_id below and run migrations/0001_tracks.sql
+[[d1_databases]]
+binding = "MUSIC_DB"
+database_name = "nova-music-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Required Secrets (set with `npx wrangler secret put <NAME>`, NEVER commit values):
+#   npx wrangler secret put STREAM_SIGNING_SECRET   # Random 32+ byte hex secret for signed stream URLs
+#   npx wrangler secret put SESSION_SECRET          # Random 32+ byte hex secret for admin session tokens
+# Optional Secret Bootstrap (if not using one-time /api/admin/setup):
+#   npx wrangler secret put ADMIN_EMAIL             # e.g. admin@yourdomain.com
+#   npx wrangler secret put ADMIN_PASSWORD_HASH     # PBKDF2 hash format: pbkdf2$100000$<saltHex>$<hashHex>

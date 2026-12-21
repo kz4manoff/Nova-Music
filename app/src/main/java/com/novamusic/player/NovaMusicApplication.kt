@@ -147,6 +147,9 @@ class AppContainer(context: Context) {
                 }
             }
         )
+        audioPlayerManager.bindYouTubeItemsHandler { items, startIndex ->
+            youTubeRepository.requestPlayback(items, startIndex)
+        }
     }
 
     private fun readSigningCertSha1Hex(ctx: Context): String? = runCatching {

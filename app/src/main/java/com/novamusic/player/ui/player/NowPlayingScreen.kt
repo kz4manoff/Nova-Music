@@ -102,6 +102,7 @@ import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioOutputDevice
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.Song
+import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.ui.components.AddToPlaylistDialog
 import com.novamusic.player.ui.components.AnimatedEqualizerBars
 import com.novamusic.player.ui.components.AudioOutputSwitcherSheet
@@ -951,7 +952,7 @@ private fun AppleMusicPlayerControlsBlock(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Direct audio stream unavailable",
+                            text = if (song.isYouTubeTrack) "Open in YouTube player" else "Audio stream unavailable",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -962,9 +963,9 @@ private fun AppleMusicPlayerControlsBlock(
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (playerState.missingStreamCredentials.isNotEmpty()) {
+                        if (!song.isYouTubeTrack && playerState.missingStreamCredentials.isNotEmpty()) {
                             Text(
-                                text = "Licensed providers to configure:\n" +
+                                text = "Optional direct-audio providers:\n" +
                                     playerState.missingStreamCredentials.take(3).joinToString("\n") { "• $it" },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
@@ -976,7 +977,7 @@ private fun AppleMusicPlayerControlsBlock(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "Retry",
+                                    text = if (song.isYouTubeTrack) "Play on YouTube" else "Retry",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onBackground
                                 )

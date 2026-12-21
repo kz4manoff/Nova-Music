@@ -443,7 +443,8 @@ class YouTubeViewModel(
     }
 
     fun playVideo(item: YouTubeVideoItem, queue: List<YouTubeVideoItem> = listOf(item)) {
-        // Pause local ExoPlayer cleanly so two audio sources never overlap.
+        // Cancel any pending direct-audio resolution and pause ExoPlayer so two sources never overlap.
+        playerManager.clearTransientStreamState()
         playerManager.pausePlayback()
         val effective = if (queue.any { it.videoId == item.videoId }) queue else listOf(item) + queue
         val idx = effective.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)

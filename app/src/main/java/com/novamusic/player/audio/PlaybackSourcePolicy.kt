@@ -26,6 +26,58 @@ object PlaybackSourcePolicy {
 
     private val LOCAL_SCHEMES = setOf("content", "file")
     private val REMOTE_DIRECT_AUDIO_SCHEMES = setOf("http", "https")
+    private const val YOUTUBE_PROVIDER_ID = "youtube"
+    private const val SPOTIFY_PROVIDER_ID = "spotify"
+
+    fun isYouTubeSource(sourceProvider: String?): Boolean =
+        sourceProvider?.trim()?.equals(YOUTUBE_PROVIDER_ID, ignoreCase = true) == true
+
+    /**
+     * Routes a track strictly by its authoritative source provider and URI scheme:
+     * - YouTube tracks -> official embedded YouTube IFrame Player API (foreground only)
+     * - Spotify metadata-only tracks -> unsupported for direct playback
+     * - Local files (`content://`, `file://`) -> Media3 ExoPlayer (background supported)
+     * - Authorized direct-audio providers & cloud catalog tracks (`https://`, `http://`) -> Media3 ExoPlayer
+     * - Missing/blank/non-audio schemes (including bare YouTube video IDs) -> unsupported
+     */
+    fun routeTrack(
+        sourceProvider: String?,
+        uriScheme: String?,
+        isDownloaded: Boolean = false
+    ): PlaybackEngine {
+        val normalizedScheme = uriScheme?.trim()?.lowercase().orEmpty()
+        if (isDownloaded && normalizedScheme in LOCAL_SCHEMES) {
+            return PlaybackEngine.EXOPLAYER_BACKGROUND
+        }
+        val provider = sourceProvider?.trim()?.lowercase().orEmpty()
+        if (provider == YOUTUBE_PROVIDER_ID) {
+            return PlaybackEngine.YOUTUBE_EMBEDDED_FOREGROUND
+        }
+        if (provider == SPOTIFY_PROVIDER_ID) {
+            return PlaybackEngine.UNSUPPORTED
+        }
+        return when {
+            normalizedScheme in LOCAL_SCHEMES -> PlaybackEngine.EXOPLAYER_BACKGROUND
+            normalizedScheme in REMOTE_DIRECT_AUDIO_SCHEMES -> PlaybackEngine.EXOPLAYER_BACKGROUND
+            else -> PlaybackEngine.UNSUPPORTED
+        }
+    }
+
+    /**
+     * Only non-YouTube, non-Spotify tracks without an already-resolved HTTPS stream URL
+     * should ever consult [OnlineAudioSourceResolver].
+     */
+    fun shouldUseLicensedAudioResolver(
+        sourceProvider: String?,
+        directStreamUrl: String?
+    ): Boolean {
+        val provider = sourceProvider?.trim()?.lowercase().orEmpty()
+        if (provider == YOUTUBE_PROVIDER_ID || provider == SPOTIFY_PROVIDER_ID) {
+            return false
+        }
+        val stream = directStreamUrl?.trim().orEmpty()
+        return !(stream.startsWith("https://", ignoreCase = true) && stream.length > 10)
+    }
 
     fun classifySource(isYouTubeTrack: Boolean, uriScheme: String?): PlaybackEngine {
         if (isYouTubeTrack) return PlaybackEngine.YOUTUBE_EMBEDDED_FOREGROUND
