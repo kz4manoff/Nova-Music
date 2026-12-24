@@ -5,10 +5,10 @@ import com.novamusic.player.audio.AudioEffectsManager
 import com.novamusic.player.audio.AudioEffectsState
 import com.novamusic.player.audio.AudioLevelsSnapshot
 import com.novamusic.player.audio.AudioPlayerManager
-import com.novamusic.player.audio.PlayerUiState
 import com.novamusic.player.audio.ReverbPreset
 import com.novamusic.player.audio.SpatialPreset
 import com.novamusic.player.audio.TrackFadeConfig
+import com.novamusic.player.data.model.PlayerUiState
 import kotlinx.coroutines.flow.StateFlow
 
 class AudioEffectsViewModel(

@@ -357,7 +357,7 @@ private fun LiveAudioVisualizerCard(
     currentTrackTitle: String?,
     modifier: Modifier = Modifier
 ) {
-    val novaColors = LocalNovaColors.current
+    val subtleOnSurface = MaterialTheme.colorScheme.onSurfaceVariant
     val activeLabels = fxState.activeEffectLabels
     val anyActive = fxState.isAnyDspActive
 
@@ -440,7 +440,7 @@ private fun LiveAudioVisualizerCard(
                             amplitude
                         )
                     } else {
-                        novaColors.onSurfaceSubtle.copy(alpha = 0.35f + amplitude * 0.45f)
+                        subtleOnSurface.copy(alpha = 0.35f + amplitude * 0.45f)
                     }
                     drawRoundRect(
                         color = color,
@@ -1022,7 +1022,7 @@ private fun PerTrackFadeCard(
 
 @Composable
 private fun FadeCurvePreviewCanvas(config: TrackFadeConfig) {
-    val novaColors = LocalNovaColors.current
+    val subtleOnSurface = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -1052,7 +1052,7 @@ private fun FadeCurvePreviewCanvas(config: TrackFadeConfig) {
 
         // Baseline
         drawLine(
-            color = novaColors.onSurfaceSubtle.copy(alpha = 0.2f),
+            color = subtleOnSurface.copy(alpha = 0.2f),
             start = Offset(0f, h - 3f),
             end = Offset(w, h - 3f),
             strokeWidth = 1.5f
