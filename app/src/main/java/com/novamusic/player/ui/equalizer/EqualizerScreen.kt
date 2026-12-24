@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.equalizer
 
+import com.novamusic.player.ui.components.NovaAlertDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -213,7 +214,7 @@ fun EqualizerScreen(
                         ) { presetTitle ->
                             Text(
                                 text = presetTitle,
-                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = accent
                             )
                         }
@@ -386,7 +387,7 @@ fun EqualizerScreen(
                         )
                         Text(
                             text = "DRAG VERTICALLY ↕",
-                            style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -459,9 +460,8 @@ fun EqualizerScreen(
 
     if (showSavePresetDialog) {
         var presetName by remember { mutableStateOf("") }
-        AlertDialog(
+        NovaAlertDialog(
             onDismissRequest = { showSavePresetDialog = false },
-            containerColor = novaColors.elevatedSurface,
             title = { Text("Save Custom Preset", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(
@@ -584,17 +584,17 @@ private fun FrequencyResponseCurve(
         ) {
             Text(
                 text = "+${maxMb / 100}",
-                style = NovaMonoTelemetry.copy(fontSize = 8.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
             Text(
                 text = "0dB",
-                style = NovaMonoTelemetry.copy(fontSize = 8.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
             )
             Text(
                 text = "${minMb / 100}",
-                style = NovaMonoTelemetry.copy(fontSize = 8.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
         }
@@ -905,7 +905,7 @@ private fun VerticalEqBandFader(
     ) {
         Text(
             text = dbLabel,
-            style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
             color = if (enabled) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Bold
         )
@@ -995,7 +995,7 @@ private fun VerticalEqBandFader(
 
         Text(
             text = band.label,
-            style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }

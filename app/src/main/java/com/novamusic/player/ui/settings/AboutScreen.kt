@@ -253,7 +253,7 @@ fun AboutScreen(
                             Text(
                                 text = "VERSION ${BuildConfig.VERSION_NAME} • BUILD ${BuildConfig.VERSION_CODE}",
                                 style = NovaMonoTelemetry.copy(
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.9.sp
                                 ),
@@ -478,7 +478,7 @@ private fun AboutMetaRow(label: String, value: String) {
         )
         Text(
             text = value,
-            style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End
         )

@@ -496,7 +496,7 @@ private fun LibrarySlidingSegmentBar(
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = tint,
@@ -659,7 +659,7 @@ private fun AlbumsGridContent(
                         ) {
                             Text(
                                 text = album.year.toString(),
-                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = Color.White
                             )
                         }
@@ -1016,8 +1016,8 @@ fun CollectionDetailScreen(
                     LiquidGlassArtwork(
                         artworkUri = artworkUri,
                         contentDescription = title,
-                        modifier = Modifier.size(96.dp),
-                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.size(132.dp),
+                        shape = RoundedCornerShape(12.dp),
                         shadowElevation = 22.dp,
                         highRes = state.highResArtwork
                     )

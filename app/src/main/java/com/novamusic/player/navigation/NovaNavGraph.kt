@@ -1,5 +1,8 @@
 package com.novamusic.player.navigation
 
+import com.novamusic.player.ui.components.LocalGlassBackdrop
+import com.novamusic.player.ui.components.glassBackdropSource
+import com.novamusic.player.ui.components.rememberGlassBackdropState
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -330,6 +333,8 @@ fun NovaMainAppShell(
         label = "shell_bg_alpha"
     )
 
+    val shellGlass = rememberGlassBackdropState()
+
     CompositionLocalProvider(
         LocalArtworkPalette provides artworkPalette,
         LocalReducedMotion provides reducedMotion,
@@ -358,18 +363,10 @@ fun NovaMainAppShell(
                     }
                     .statusBarsPadding(),
                 bottomBar = {
+                    CompositionLocalProvider(LocalGlassBackdrop provides shellGlass) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.42f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
-                                    )
-                                )
-                            )
                             .navigationBarsPadding()
                     ) {
                     if (!isWrappedRoute) {
@@ -444,6 +441,7 @@ fun NovaMainAppShell(
                             )
                         }
                     }
+                    }
                 }
             ) { innerPadding ->
                 val miniPlayerHeight = innerPadding.calculateBottomPadding()
@@ -504,7 +502,9 @@ fun NovaMainAppShell(
                                 scaleOut(targetScale = 0.965f, animationSpec = tween(210))
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .glassBackdropSource(shellGlass)
                 ) {
                     composable(NovaDestinations.HOME) {
                         HomeScreen(

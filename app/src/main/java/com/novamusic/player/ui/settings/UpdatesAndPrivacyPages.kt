@@ -213,7 +213,7 @@ fun AppUpdatesSettingsPage(
                             )
                             Text(
                                 text = "Installed v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE}",
-                                style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = accent
                             )
                             Text(
@@ -270,7 +270,7 @@ fun AppUpdatesSettingsPage(
                             }
                             Text(
                                 text = "Downloading v${state.config.latestVersion} ($bytesLabel)",
-                                style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = accent
                             )
                             Spacer(modifier = Modifier.height(8.dp))

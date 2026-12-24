@@ -191,7 +191,7 @@ fun FcmDiagnosticsPage(
                             )
                             Text(
                                 text = "Device Status: ${diag.registrationStatus} • v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = statusColor
                             )
                         }
@@ -354,7 +354,7 @@ fun FcmDiagnosticsPage(
                         SelectionContainer {
                             Text(
                                 text = "Token Error: ${diag.fcmTokenError}",
-                                style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = NovaRedPrimary,
                                 modifier = Modifier.padding(vertical = 8.dp)
                             )
@@ -433,7 +433,7 @@ fun FcmDiagnosticsPage(
                         SelectionContainer {
                             Text(
                                 text = diag.lastBackendResponse.ifBlank { "No backend registration response recorded yet." },
-                                style = NovaMonoTelemetry.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -484,7 +484,7 @@ fun FcmDiagnosticsPage(
                                 } else {
                                     diag.recentLogs.asReversed().joinToString("\n")
                                 },
-                                style = NovaMonoTelemetry.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp, lineHeight = 15.sp),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
                             )
                         }

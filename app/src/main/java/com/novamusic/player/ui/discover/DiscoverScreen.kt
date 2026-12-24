@@ -143,11 +143,6 @@ fun DiscoverScreen(
                 }
             )
 
-            DiscoverTabSwitcher(
-                onSelectDiscover = { viewModel.selectTab(DiscoverTab.EXPLORE) },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-
             Box(modifier = Modifier.weight(1f)) {
                 YouTubeDiscoverContent(
                     state = ytState,
@@ -275,47 +270,6 @@ fun DiscoverScreen(
             onCreatePlaylist = viewModel::createPlaylistAndAddPending,
             onDismiss = viewModel::dismissPlaylistDialog
         )
-    }
-}
-
-@Composable
-private fun DiscoverTabSwitcher(
-    onSelectDiscover: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val novaColors = LocalNovaColors.current
-    val accent = MaterialTheme.colorScheme.primary
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (novaColors.isLight) Color.White.copy(alpha = 0.65f)
-                else Color.White.copy(alpha = 0.06f)
-            )
-            .border(0.75.dp, novaColors.glassBorderTop, RoundedCornerShape(20.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(accent)
-                .clickable(onClick = onSelectDiscover)
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = DiscoverTab.EXPLORE.label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold
-                ),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

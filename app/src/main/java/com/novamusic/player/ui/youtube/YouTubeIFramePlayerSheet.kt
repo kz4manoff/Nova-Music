@@ -635,7 +635,7 @@ fun YouTubeIFramePlayerSheet(
 
             Text(
                 text = "Playback uses the official YouTube IFrame Player API. Closing stops playback.",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -886,7 +886,7 @@ private fun YouTubeEmbedErrorCard(
             Text(
                 text = extraDetail,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
                 ),
                 color = Color.White.copy(alpha = 0.72f),
@@ -1031,7 +1031,7 @@ private fun YouTubeDiagnosticsPanel(
                     Text(
                         text = "--- Events (${events.size}) ---",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         ),
@@ -1041,7 +1041,7 @@ private fun YouTubeDiagnosticsPanel(
                         Text(
                             text = line,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
+                                fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
                                 lineHeight = 13.sp
                             ),
@@ -1059,7 +1059,7 @@ private fun DiagLine(label: String, value: String) {
     Text(
         text = "$label: $value",
         style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             lineHeight = 13.sp
         ),

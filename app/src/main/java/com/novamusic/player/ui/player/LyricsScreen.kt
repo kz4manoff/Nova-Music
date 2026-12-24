@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.player
 
+import com.novamusic.player.ui.components.NovaAlertDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -381,7 +382,7 @@ fun LyricsScreen(
                             if (line.timestampMs != null && isActive) {
                                 Text(
                                     text = FormatUtils.formatDuration(line.timestampMs),
-                                    style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                    style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                     color = accent,
                                     modifier = Modifier.padding(bottom = 3.dp)
                                 )
@@ -412,9 +413,8 @@ fun LyricsScreen(
 
     if (showEditorDialog) {
         var draft by remember(rawLyricsForEdit) { mutableStateOf(rawLyricsForEdit) }
-        AlertDialog(
+        NovaAlertDialog(
             onDismissRequest = { showEditorDialog = false },
-            containerColor = novaColors.elevatedSurface,
             title = { Text("Edit / Paste Lyrics", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(

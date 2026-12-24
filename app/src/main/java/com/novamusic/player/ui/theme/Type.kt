@@ -64,15 +64,15 @@ val NovaTypography = Typography(
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.25.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
         letterSpacing = 0.4.sp
     )
 )
@@ -80,7 +80,7 @@ val NovaTypography = Typography(
 val NovaMonoTelemetry = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 11.sp,
+    fontSize = 12.sp,
     lineHeight = 15.sp,
     letterSpacing = 0.35.sp,
     fontFeatureSettings = "tnum"
