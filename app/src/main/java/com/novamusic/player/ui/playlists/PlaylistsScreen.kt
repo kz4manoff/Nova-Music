@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.playlists
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,13 +65,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novamusic.player.data.model.PlaylistWithSongs
 import com.novamusic.player.data.model.Song
+import com.novamusic.player.ui.components.AddToPlaylistDialog
 import com.novamusic.player.ui.components.AnimatedEqualizerBars
+import com.novamusic.player.ui.components.DeleteSongConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LiquidGlassBackdrop
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
+import com.novamusic.player.ui.components.SongOptionsBottomSheet
+import com.novamusic.player.ui.components.TrackInfoDialog
+import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
+import com.novamusic.player.ui.components.shareAudioTrack
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -328,12 +337,18 @@ fun PlaylistDetailScreen(
     isFavoritesMode: Boolean,
     viewModel: PlaylistsViewModel,
     onBack: () -> Unit,
+    onOpenLyricsForSong: (Song) -> Unit = {},
+    onOpenAlbum: (Long) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
     bottomContentPadding: Dp
 ) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val favorites by viewModel.favoriteSongs.collectAsStateWithLifecycle()
     val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     val accent = MaterialTheme.colorScheme.primary
     val novaColors = LocalNovaColors.current
@@ -342,8 +357,29 @@ fun PlaylistDetailScreen(
     val songs = if (isFavoritesMode) favorites else playlist?.songs.orEmpty()
     val title = if (isFavoritesMode) "Favorite Tracks" else (playlist?.name ?: "Playlist")
     val totalDurationMs = songs.sumOf { it.durationMs }
+    val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
 
     var showAddSongsDialog by remember { mutableStateOf(false) }
+    var optionsSong by remember { mutableStateOf<Song?>(null) }
+    var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var pendingDeleteSong by remember { mutableStateOf<Song?>(null) }
+
+    val launchDeletePermission = rememberDeletePermissionLauncher { granted ->
+        val song = pendingDeleteSong
+        pendingDeleteSong = null
+        if (song != null) {
+            if (granted) viewModel.completeDeleteAfterPermission(song)
+            else viewModel.notifyDeleteDenied()
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.consumeStatusMessage()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         val coverUri = songs.firstOrNull()?.artworkUri
@@ -487,7 +523,8 @@ fun PlaylistDetailScreen(
                         highlighted = isCurrent,
                         elevation = if (isCurrent) 12.dp else 4.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        onClick = { viewModel.playPlaylist(songs, index, false) }
+                        onClick = { viewModel.playPlaylist(songs, index, false) },
+                        onLongClick = { optionsSong = song }
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -645,6 +682,57 @@ fun PlaylistDetailScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    optionsSong?.let { song ->
+        SongOptionsBottomSheet(
+            song = song,
+            isFavorite = song.id in favoriteIds,
+            onDismiss = { optionsSong = null },
+            onPlayNext = { viewModel.playNext(song) },
+            onAddToQueue = { viewModel.addToQueue(song) },
+            onAddToLibrary = { viewModel.addToLibrary(song) },
+            onAddToPlaylist = { addToPlaylistSong = song },
+            onToggleFavorite = { viewModel.toggleFavorite(song.id) },
+            onViewLyrics = { onOpenLyricsForSong(song) },
+            onViewInfo = { viewModel.loadTrackInfo(song) },
+            onGoToAlbum = { onOpenAlbum(song.albumId) },
+            onGoToArtist = { onOpenArtist(song.artist) },
+            onShare = { shareAudioTrack(context, song) },
+            onRemoveFromPlaylist = if (!isFavoritesMode && playlist != null) {
+                { viewModel.removeSongFromPlaylist(playlist.id, song.id) }
+            } else null,
+            onDeleteTrack = { deleteConfirmSong = song }
+        )
+    }
+
+    addToPlaylistSong?.let { song ->
+        AddToPlaylistDialog(
+            playlists = playlists,
+            onSelectPlaylist = { pid -> viewModel.addSongToPlaylist(pid, song.id) },
+            onCreatePlaylist = { name -> viewModel.createPlaylistAndAddSong(name, song.id) },
+            onDismiss = { addToPlaylistSong = null }
+        )
+    }
+
+    selectedTrackInfo?.let { (song, info) ->
+        TrackInfoDialog(
+            song = song,
+            fileInfo = info,
+            onDismiss = viewModel::clearTrackInfo
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        DeleteSongConfirmDialog(
+            song = song,
+            onConfirm = {
+                deleteConfirmSong = null
+                pendingDeleteSong = song
+                viewModel.deleteTrack(song, launchDeletePermission)
+            },
+            onDismiss = { deleteConfirmSong = null }
         )
     }
 }

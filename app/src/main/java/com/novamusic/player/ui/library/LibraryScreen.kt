@@ -2,6 +2,7 @@ package com.novamusic.player.ui.library
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -72,6 +73,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +104,7 @@ import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.ui.components.AddToPlaylistDialog
+import com.novamusic.player.ui.components.DeleteSongConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LiquidGlassBackdrop
 import com.novamusic.player.ui.components.LiquidGlassButton
@@ -113,6 +116,7 @@ import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.SongListItem
 import com.novamusic.player.ui.components.SongOptionsBottomSheet
 import com.novamusic.player.ui.components.TrackInfoDialog
+import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
 import com.novamusic.player.ui.components.shareAudioTrack
 import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
@@ -134,6 +138,7 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     val novaColors = LocalNovaColors.current
@@ -143,6 +148,24 @@ fun LibraryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var pendingDeleteSong by remember { mutableStateOf<Song?>(null) }
+
+    val launchDeletePermission = rememberDeletePermissionLauncher { granted ->
+        val song = pendingDeleteSong
+        pendingDeleteSong = null
+        if (song != null) {
+            if (granted) viewModel.completeDeleteAfterPermission(song)
+            else viewModel.notifyDeleteDenied()
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.consumeStatusMessage()
+        }
+    }
 
     val safTreeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -327,7 +350,7 @@ fun LibraryScreen(
                         onShuffleAll = { viewModel.playAll(state.songs, shuffle = true) },
                         onSongClick = { song -> viewModel.playSong(song, state.songs) },
                         onFavoriteClick = viewModel::toggleFavorite,
-                        onMoreClick = { optionsSong = it }
+                        onLongClick = { optionsSong = it }
                     )
                 }
                 LibraryTab.ALBUMS -> {
@@ -362,7 +385,7 @@ fun LibraryScreen(
                         onClearSafFolder = viewModel::clearSafFolder,
                         onPlaySafSong = { song -> viewModel.playSong(song, state.safPickedSongs) },
                         onFavoriteSong = viewModel::toggleFavorite,
-                        onMoreSong = { optionsSong = it }
+                        onLongClickSong = { optionsSong = it }
                     )
                 }
                 LibraryTab.GENRES -> {
@@ -383,13 +406,15 @@ fun LibraryScreen(
             onDismiss = { optionsSong = null },
             onPlayNext = { viewModel.playNext(song) },
             onAddToQueue = { viewModel.addToQueue(song) },
+            onAddToLibrary = { viewModel.addToLibrary(song) },
             onAddToPlaylist = { addToPlaylistSong = song },
             onToggleFavorite = { viewModel.toggleFavorite(song.id) },
             onViewLyrics = { onOpenLyricsForSong(song) },
             onViewInfo = { viewModel.loadTrackInfo(song) },
             onGoToAlbum = { onOpenAlbum(song.albumId) },
             onGoToArtist = { onOpenArtist(song.artist) },
-            onShare = { shareAudioTrack(context, song) }
+            onShare = { shareAudioTrack(context, song) },
+            onDeleteTrack = { deleteConfirmSong = song }
         )
     }
 
@@ -407,6 +432,18 @@ fun LibraryScreen(
             song = song,
             fileInfo = info,
             onDismiss = viewModel::clearTrackInfo
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        DeleteSongConfirmDialog(
+            song = song,
+            onConfirm = {
+                deleteConfirmSong = null
+                pendingDeleteSong = song
+                viewModel.deleteTrack(song, launchDeletePermission)
+            },
+            onDismiss = { deleteConfirmSong = null }
         )
     }
 }
@@ -521,7 +558,7 @@ private fun SongsListContent(
     onShuffleAll: () -> Unit,
     onSongClick: (Song) -> Unit,
     onFavoriteClick: (Long) -> Unit,
-    onMoreClick: (Song) -> Unit
+    onLongClick: (Song) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -600,7 +637,7 @@ private fun SongsListContent(
                 isFavorite = song.id in favoriteIds,
                 onClick = { onSongClick(song) },
                 onFavoriteClick = { onFavoriteClick(song.id) },
-                onMoreClick = { onMoreClick(song) },
+                onLongClick = { onLongClick(song) },
                 highResArtwork = highResArtwork
             )
         }
@@ -758,7 +795,7 @@ private fun FoldersManagerContent(
     onClearSafFolder: () -> Unit,
     onPlaySafSong: (Song) -> Unit,
     onFavoriteSong: (Long) -> Unit,
-    onMoreSong: (Song) -> Unit
+    onLongClickSong: (Song) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
 
@@ -844,7 +881,7 @@ private fun FoldersManagerContent(
                     isFavorite = song.id in favoriteIds,
                     onClick = { onPlaySafSong(song) },
                     onFavoriteClick = { onFavoriteSong(song.id) },
-                    onMoreClick = { onMoreSong(song) }
+                    onLongClick = { onLongClickSong(song) }
                 )
             }
         }
@@ -973,14 +1010,35 @@ fun CollectionDetailScreen(
     viewModel: LibraryViewModel,
     onBack: () -> Unit,
     onOpenLyricsForSong: (Song) -> Unit,
+    onOpenAlbum: (Long) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
     bottomContentPadding: Dp
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var pendingDeleteSong by remember { mutableStateOf<Song?>(null) }
+
+    val launchDeletePermission = rememberDeletePermissionLauncher { granted ->
+        val song = pendingDeleteSong
+        pendingDeleteSong = null
+        if (song != null) {
+            if (granted) viewModel.completeDeleteAfterPermission(song)
+            else viewModel.notifyDeleteDenied()
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.consumeStatusMessage()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (artworkUri != null) {
@@ -1053,7 +1111,7 @@ fun CollectionDetailScreen(
                 onShuffleAll = { viewModel.playAll(songs, shuffle = true) },
                 onSongClick = { song -> viewModel.playSong(song, songs) },
                 onFavoriteClick = viewModel::toggleFavorite,
-                onMoreClick = { optionsSong = it }
+                onLongClick = { optionsSong = it }
             )
         }
     }
@@ -1065,11 +1123,15 @@ fun CollectionDetailScreen(
             onDismiss = { optionsSong = null },
             onPlayNext = { viewModel.playNext(song) },
             onAddToQueue = { viewModel.addToQueue(song) },
+            onAddToLibrary = { viewModel.addToLibrary(song) },
             onAddToPlaylist = { addToPlaylistSong = song },
             onToggleFavorite = { viewModel.toggleFavorite(song.id) },
             onViewLyrics = { onOpenLyricsForSong(song) },
             onViewInfo = { viewModel.loadTrackInfo(song) },
-            onShare = { shareAudioTrack(context, song) }
+            onGoToAlbum = { onOpenAlbum(song.albumId) },
+            onGoToArtist = { onOpenArtist(song.artist) },
+            onShare = { shareAudioTrack(context, song) },
+            onDeleteTrack = { deleteConfirmSong = song }
         )
     }
 
@@ -1087,6 +1149,18 @@ fun CollectionDetailScreen(
             song = song,
             fileInfo = info,
             onDismiss = viewModel::clearTrackInfo
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        DeleteSongConfirmDialog(
+            song = song,
+            onConfirm = {
+                deleteConfirmSong = null
+                pendingDeleteSong = song
+                viewModel.deleteTrack(song, launchDeletePermission)
+            },
+            onDismiss = { deleteConfirmSong = null }
         )
     }
 }

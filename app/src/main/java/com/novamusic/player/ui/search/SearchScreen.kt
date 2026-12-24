@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.search
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novamusic.player.data.model.Song
 import com.novamusic.player.ui.components.AddToPlaylistDialog
+import com.novamusic.player.ui.components.DeleteSongConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LiquidGlassSearchBar
 import com.novamusic.player.ui.components.LiquidGlassSurface
@@ -48,6 +51,7 @@ import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.SongListItem
 import com.novamusic.player.ui.components.SongOptionsBottomSheet
 import com.novamusic.player.ui.components.TrackInfoDialog
+import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
 import com.novamusic.player.ui.components.shareAudioTrack
 import com.novamusic.player.ui.library.LibraryViewModel
 import com.novamusic.player.ui.theme.LocalArtworkPalette
@@ -64,13 +68,32 @@ fun SearchScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val palette = LocalArtworkPalette.current
     val accent = MaterialTheme.colorScheme.primary
 
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var pendingDeleteSong by remember { mutableStateOf<Song?>(null) }
     var filterLosslessOnly by remember { mutableStateOf(false) }
+
+    val launchDeletePermission = rememberDeletePermissionLauncher { granted ->
+        val song = pendingDeleteSong
+        pendingDeleteSong = null
+        if (song != null) {
+            if (granted) viewModel.completeDeleteAfterPermission(song)
+            else viewModel.notifyDeleteDenied()
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.consumeStatusMessage()
+        }
+    }
 
     val displayedSongs = remember(state.songs, filterLosslessOnly) {
         if (filterLosslessOnly) {
@@ -287,7 +310,7 @@ fun SearchScreen(
                         isFavorite = song.id in state.favoriteIds,
                         onClick = { viewModel.playSong(song, displayedSongs) },
                         onFavoriteClick = { viewModel.toggleFavorite(song.id) },
-                        onMoreClick = { optionsSong = song },
+                        onLongClick = { optionsSong = song },
                         highResArtwork = state.highResArtwork,
                         modifier = Modifier.animateItem()
                     )
@@ -303,13 +326,15 @@ fun SearchScreen(
             onDismiss = { optionsSong = null },
             onPlayNext = { viewModel.playNext(song) },
             onAddToQueue = { viewModel.addToQueue(song) },
+            onAddToLibrary = { viewModel.addToLibrary(song) },
             onAddToPlaylist = { addToPlaylistSong = song },
             onToggleFavorite = { viewModel.toggleFavorite(song.id) },
             onViewLyrics = { onOpenLyricsForSong(song) },
             onViewInfo = { viewModel.loadTrackInfo(song) },
             onGoToAlbum = { onOpenAlbum(song.albumId) },
             onGoToArtist = { onOpenArtist(song.artist) },
-            onShare = { shareAudioTrack(context, song) }
+            onShare = { shareAudioTrack(context, song) },
+            onDeleteTrack = { deleteConfirmSong = song }
         )
     }
 
@@ -327,6 +352,18 @@ fun SearchScreen(
             song = song,
             fileInfo = info,
             onDismiss = viewModel::clearTrackInfo
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        DeleteSongConfirmDialog(
+            song = song,
+            onConfirm = {
+                deleteConfirmSong = null
+                pendingDeleteSong = song
+                viewModel.deleteTrack(song, launchDeletePermission)
+            },
+            onDismiss = { deleteConfirmSong = null }
         )
     }
 }

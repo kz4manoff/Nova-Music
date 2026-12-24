@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.library
 
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,6 +17,7 @@ import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.data.scanner.TrackDeleteResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +67,9 @@ class LibraryViewModel(
 
     private val _selectedTrackInfo = MutableStateFlow<Pair<Song, AudioFileInfo>?>(null)
     val selectedTrackInfo: StateFlow<Pair<Song, AudioFileInfo>?> = _selectedTrackInfo.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     val uiState: StateFlow<LibraryUiState> = combine(
         repository.allSongs,
@@ -210,6 +215,57 @@ class LibraryViewModel(
 
     fun clearTrackInfo() {
         _selectedTrackInfo.value = null
+    }
+
+    fun consumeStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun addToLibrary(song: Song) {
+        viewModelScope.launch {
+            if (song.isOnline) {
+                repository.addOnlineTrackToLibrary(song.id)
+                _statusMessage.value = "Added \"${song.title}\" to Library"
+            } else {
+                _statusMessage.value = "Already in your device library"
+            }
+        }
+    }
+
+    fun deleteTrack(song: Song, onPermissionRequired: (IntentSender) -> Unit) {
+        viewModelScope.launch {
+            when (val result = repository.deleteTrack(song)) {
+                is TrackDeleteResult.Deleted -> {
+                    playerManager.removeSongFromQueueById(song.id)
+                    _safPickedSongs.value = _safPickedSongs.value.filterNot { it.id == song.id }
+                    _statusMessage.value = if (song.isOnline) {
+                        "Removed \"${song.title}\" from Library"
+                    } else {
+                        "Deleted \"${song.title}\""
+                    }
+                }
+                is TrackDeleteResult.RequiresPermission -> onPermissionRequired(result.intentSender)
+                is TrackDeleteResult.Failed -> _statusMessage.value = result.reason
+            }
+        }
+    }
+
+    fun completeDeleteAfterPermission(song: Song) {
+        viewModelScope.launch {
+            when (val result = repository.completeDeleteAfterPermission(song)) {
+                is TrackDeleteResult.Deleted -> {
+                    playerManager.removeSongFromQueueById(song.id)
+                    _safPickedSongs.value = _safPickedSongs.value.filterNot { it.id == song.id }
+                    _statusMessage.value = "Deleted \"${song.title}\""
+                }
+                is TrackDeleteResult.Failed -> _statusMessage.value = result.reason
+                is TrackDeleteResult.RequiresPermission -> _statusMessage.value = "Permission required to delete track."
+            }
+        }
+    }
+
+    fun notifyDeleteDenied() {
+        _statusMessage.value = "Delete cancelled — permission not granted."
     }
 
     fun openSafFolder(treeUri: Uri) {

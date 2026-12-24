@@ -100,7 +100,9 @@ fun DiscoverSearchContent(
     onDownload: (DiscoverTrack) -> Unit,
     onCancelDownload: (Long) -> Unit,
     onRetryDownload: (DiscoverDownloadItem) -> Unit,
-    onDeleteDownload: (Long) -> Unit
+    onDeleteDownload: (Long) -> Unit,
+    onAddToLibrary: ((DiscoverTrack) -> Unit)? = null,
+    onDeleteTrack: ((DiscoverTrack) -> Unit)? = null
 ) {
     val novaColors = LocalNovaColors.current
     val accent = MaterialTheme.colorScheme.primary
@@ -350,7 +352,9 @@ fun DiscoverSearchContent(
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                            onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                            onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                         )
                     }
                     if (results.songsHasMore) {
@@ -440,7 +444,9 @@ fun DiscoverSearchContent(
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                            onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                            onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                         )
                     }
                 }
@@ -639,7 +645,9 @@ fun DiscoverArtistProfileOverlay(
     onDownload: (DiscoverTrack) -> Unit,
     onCancelDownload: (Long) -> Unit,
     onRetryDownload: (DiscoverDownloadItem) -> Unit,
-    onDeleteDownload: (Long) -> Unit
+    onDeleteDownload: (Long) -> Unit,
+    onAddToLibrary: ((DiscoverTrack) -> Unit)? = null,
+    onDeleteTrack: ((DiscoverTrack) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val novaColors = LocalNovaColors.current
@@ -885,7 +893,9 @@ fun DiscoverArtistProfileOverlay(
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                            onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                            onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                         )
                     }
                 }
@@ -929,7 +939,9 @@ fun DiscoverArtistProfileOverlay(
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                            onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                            onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                         )
                     }
                 }
@@ -956,7 +968,9 @@ fun DiscoverArtistProfileOverlay(
                             onDownload = { onDownload(track) },
                             onCancelDownload = { onCancelDownload(track.stableSongId) },
                             onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                            onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                            onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                         )
                     }
                 }
@@ -1023,7 +1037,9 @@ fun DiscoverCollectionOverlay(
     onDownload: (DiscoverTrack) -> Unit,
     onCancelDownload: (Long) -> Unit,
     onRetryDownload: (DiscoverDownloadItem) -> Unit,
-    onDeleteDownload: (Long) -> Unit
+    onDeleteDownload: (Long) -> Unit,
+    onAddToLibrary: ((DiscoverTrack) -> Unit)? = null,
+    onDeleteTrack: ((DiscoverTrack) -> Unit)? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
@@ -1151,7 +1167,9 @@ fun DiscoverCollectionOverlay(
                         onDownload = { onDownload(track) },
                         onCancelDownload = { onCancelDownload(track.stableSongId) },
                         onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                        onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                        onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                        onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                        onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                     )
                 }
             }

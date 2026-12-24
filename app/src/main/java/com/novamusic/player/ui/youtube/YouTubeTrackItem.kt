@@ -5,9 +5,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,17 +26,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.LibraryAddCheck
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,13 +51,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.novamusic.player.data.youtube.YouTubeVideoItem
+import com.novamusic.player.ui.components.DeleteTrackConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassCard
+import com.novamusic.player.ui.components.LiquidGlassSheet
+import com.novamusic.player.ui.components.LocalHapticEnabled
+import com.novamusic.player.ui.components.NovaSheetActionRow
+import com.novamusic.player.ui.components.NovaSheetDivider
+import com.novamusic.player.ui.components.NovaSheetGroupCard
+import com.novamusic.player.ui.components.NovaSheetSectionLabel
+import com.novamusic.player.ui.components.SimpleTrackInfoDialog
 import com.novamusic.player.ui.discover.DiscoverArtwork
 import com.novamusic.player.ui.theme.LocalNovaColors
 
@@ -82,6 +96,7 @@ fun YouTubeSourceBadge(modifier: Modifier = Modifier) {
 /**
  * Distinct YouTube music video row clearly marked as an online YouTube source (never a local MP3).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun YouTubeTrackItem(
     item: YouTubeVideoItem,
@@ -92,15 +107,29 @@ fun YouTubeTrackItem(
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onViewChannelSearch: (() -> Unit)? = null,
+    onAddToLibrary: (() -> Unit)? = null,
+    onDeleteTrack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val hapticEnabled = LocalHapticEnabled.current
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    if (hapticEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    showOptionsSheet = true
+                }
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -177,106 +206,265 @@ fun YouTubeTrackItem(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
 
-        Box {
-            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "More options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
+    if (showOptionsSheet) {
+        YouTubeTrackOptionsBottomSheet(
+            item = item,
+            isFavorite = isFavorite,
+            onDismiss = { showOptionsSheet = false },
+            onPlay = onPlay,
+            onPlayNextInQueue = onPlayNextInQueue,
+            onAddToQueue = onAddToQueue,
+            onAddToLibrary = {
+                if (isFavorite) onToggleFavorite()
+                else (onAddToLibrary ?: onToggleFavorite)()
+            },
+            onAddToPlaylist = onAddToPlaylist,
+            onViewChannelSearch = if (onViewChannelSearch != null && item.channelTitle.isNotBlank()) onViewChannelSearch else null,
+            onOpenOriginalSource = { openYouTubeExternally(context, item.videoId) },
+            onCopyLink = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("YouTube link", item.watchUrl))
+                Toast.makeText(context, "Copied YouTube link", Toast.LENGTH_SHORT).show()
+            },
+            onViewInfo = { showInfoDialog = true },
+            onShare = {
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, item.title)
+                        putExtra(Intent.EXTRA_TEXT, "${item.title} — ${item.watchUrl}")
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share YouTube video"))
+                }
+            },
+            onDeleteTrack = { showDeleteConfirm = true }
+        )
+    }
+
+    if (showInfoDialog) {
+        SimpleTrackInfoDialog(
+            title = "Track Information",
+            rows = buildList {
+                add("Title" to item.title)
+                if (item.channelTitle.isNotBlank()) add("Channel" to item.channelTitle)
+                add("Video ID" to item.videoId)
+                if (item.durationFormatted.isNotBlank()) add("Duration" to item.durationFormatted)
+                if (item.viewCountLabel.isNotBlank()) add("Views" to item.viewCountLabel)
+                if (item.publishedDateLabel.isNotBlank()) add("Published" to item.publishedDateLabel)
+                add("Source" to "YouTube Data API v3")
+                add("Watch URL" to item.watchUrl)
+            },
+            onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        DeleteTrackConfirmDialog(
+            title = "Remove from Library?",
+            message = "Remove \"${item.title}\" from your NOVA MUSIC favorites, playlists, and listening history? This does not delete the video from YouTube.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                if (onDeleteTrack != null) {
+                    onDeleteTrack()
+                } else if (isFavorite) {
+                    onToggleFavorite()
+                }
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun YouTubeTrackOptionsBottomSheet(
+    item: YouTubeVideoItem,
+    isFavorite: Boolean,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onPlayNextInQueue: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onAddToLibrary: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onViewChannelSearch: (() -> Unit)?,
+    onOpenOriginalSource: () -> Unit,
+    onCopyLink: () -> Unit,
+    onViewInfo: () -> Unit,
+    onShare: () -> Unit,
+    onDeleteTrack: () -> Unit
+) {
+    LiquidGlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                DropdownMenuItem(
-                    text = { Text("Play with YouTube Player") },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                DiscoverArtwork(
+                    url = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    modifier = Modifier
+                        .width(74.dp)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        YouTubeSourceBadge()
+                        Text(
+                            text = item.channelTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            NovaSheetSectionLabel("Queue & Library")
+            NovaSheetGroupCard {
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    title = "Play with YouTube Player",
+                    subtitle = "Official embedded YouTube player",
+                    highlighted = true,
                     onClick = {
-                        menuExpanded = false
+                        onDismiss()
                         onPlay()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Play Next (YouTube Queue)") },
-                    leadingIcon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.QueueMusic,
+                    title = "Play Next (YouTube Queue)",
+                    subtitle = "Insert next in your YouTube queue",
                     onClick = {
-                        menuExpanded = false
+                        onDismiss()
                         onPlayNextInQueue()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Add to YouTube Queue") },
-                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.PlaylistAdd,
+                    title = "Add to YouTube Queue",
+                    subtitle = "Append to your YouTube queue",
                     onClick = {
-                        menuExpanded = false
+                        onDismiss()
                         onAddToQueue()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Add to NOVA Playlist") },
-                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = if (isFavorite) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd,
+                    title = if (isFavorite) "In Library" else "Add to Library",
+                    subtitle = if (isFavorite) "Tap to remove from favorites" else "Save track to your NOVA library",
+                    trailingBadge = if (isFavorite) "Saved" else null,
+                    highlighted = isFavorite,
                     onClick = {
-                        menuExpanded = false
+                        onDismiss()
+                        onAddToLibrary()
+                    }
+                )
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.PlaylistAdd,
+                    title = "Add to NOVA Playlist",
+                    subtitle = "Save reference into a playlist",
+                    onClick = {
+                        onDismiss()
                         onAddToPlaylist()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") },
-                    leadingIcon = {
-                        Icon(
-                            if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleFavorite()
-                    }
-                )
-                if (onViewChannelSearch != null && item.channelTitle.isNotBlank()) {
-                    DropdownMenuItem(
-                        text = { Text("View Artist") },
-                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+            }
+
+            NovaSheetSectionLabel("Track & Info")
+            NovaSheetGroupCard {
+                if (onViewChannelSearch != null) {
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.Person,
+                        title = "View Artist",
+                        subtitle = item.channelTitle,
                         onClick = {
-                            menuExpanded = false
+                            onDismiss()
                             onViewChannelSearch()
                         }
                     )
+                    NovaSheetDivider()
                 }
-                DropdownMenuItem(
-                    text = { Text("Open Original Source") },
-                    leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.OpenInNew,
+                    title = "Open Original Source",
+                    subtitle = "Open in YouTube app or browser",
                     onClick = {
-                        menuExpanded = false
-                        openYouTubeExternally(context, item.videoId)
+                        onDismiss()
+                        onOpenOriginalSource()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Copy YouTube Link") },
-                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    title = "Copy YouTube Link",
+                    subtitle = item.watchUrl,
                     onClick = {
-                        menuExpanded = false
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("YouTube link", item.watchUrl))
-                        Toast.makeText(context, "Copied YouTube link", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                        onCopyLink()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Share Link") },
-                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Track Information",
+                    subtitle = "Channel, video ID, views & release date",
                     onClick = {
-                        menuExpanded = false
-                        runCatching {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, item.title)
-                                putExtra(Intent.EXTRA_TEXT, "${item.title} — ${item.watchUrl}")
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share YouTube video"))
-                        }
+                        onDismiss()
+                        onViewInfo()
+                    }
+                )
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.Share,
+                    title = "Share Track",
+                    subtitle = "Share title and YouTube link",
+                    onClick = {
+                        onDismiss()
+                        onShare()
+                    }
+                )
+            }
+
+            NovaSheetSectionLabel("Manage")
+            NovaSheetGroupCard {
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = "Delete Track",
+                    subtitle = "Remove from NOVA library (not deleted from YouTube)",
+                    destructive = true,
+                    onClick = {
+                        onDismiss()
+                        onDeleteTrack()
                     }
                 )
             }
@@ -291,14 +479,30 @@ fun YouTubeTrackItem(
 fun YouTubeVideoCard(
     item: YouTubeVideoItem,
     onPlay: () -> Unit,
+    isFavorite: Boolean = false,
+    onPlayNextInQueue: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onViewChannelSearch: (() -> Unit)? = null,
+    onAddToLibrary: (() -> Unit)? = null,
+    onDeleteTrack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val novaColors = LocalNovaColors.current
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val hasLongPressMenu = onPlayNextInQueue != null || onAddToQueue != null || onAddToPlaylist != null || onToggleFavorite != null || onDeleteTrack != null
+
     LiquidGlassCard(
         modifier = modifier
             .width(220.dp),
         shape = RoundedCornerShape(18.dp),
-        onClick = onPlay
+        onClick = onPlay,
+        onLongClick = if (hasLongPressMenu) ({ showOptionsSheet = true }) else null
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -372,5 +576,73 @@ fun YouTubeVideoCard(
                 )
             }
         }
+    }
+
+    if (showOptionsSheet) {
+        YouTubeTrackOptionsBottomSheet(
+            item = item,
+            isFavorite = isFavorite,
+            onDismiss = { showOptionsSheet = false },
+            onPlay = onPlay,
+            onPlayNextInQueue = { onPlayNextInQueue?.invoke() },
+            onAddToQueue = { onAddToQueue?.invoke() },
+            onAddToLibrary = {
+                if (isFavorite) onToggleFavorite?.invoke()
+                else (onAddToLibrary ?: onToggleFavorite)?.invoke()
+            },
+            onAddToPlaylist = { onAddToPlaylist?.invoke() },
+            onViewChannelSearch = if (onViewChannelSearch != null && item.channelTitle.isNotBlank()) onViewChannelSearch else null,
+            onOpenOriginalSource = { openYouTubeExternally(context, item.videoId) },
+            onCopyLink = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("YouTube link", item.watchUrl))
+                Toast.makeText(context, "Copied YouTube link", Toast.LENGTH_SHORT).show()
+            },
+            onViewInfo = { showInfoDialog = true },
+            onShare = {
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, item.title)
+                        putExtra(Intent.EXTRA_TEXT, "${item.title} — ${item.watchUrl}")
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share YouTube video"))
+                }
+            },
+            onDeleteTrack = { showDeleteConfirm = true }
+        )
+    }
+
+    if (showInfoDialog) {
+        SimpleTrackInfoDialog(
+            title = "Track Information",
+            rows = buildList {
+                add("Title" to item.title)
+                if (item.channelTitle.isNotBlank()) add("Channel" to item.channelTitle)
+                add("Video ID" to item.videoId)
+                if (item.durationFormatted.isNotBlank()) add("Duration" to item.durationFormatted)
+                if (item.viewCountLabel.isNotBlank()) add("Views" to item.viewCountLabel)
+                if (item.publishedDateLabel.isNotBlank()) add("Published" to item.publishedDateLabel)
+                add("Source" to "YouTube Data API v3")
+                add("Watch URL" to item.watchUrl)
+            },
+            onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        DeleteTrackConfirmDialog(
+            title = "Remove from Library?",
+            message = "Remove \"${item.title}\" from your NOVA MUSIC favorites, playlists, and listening history? This does not delete the video from YouTube.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                if (onDeleteTrack != null) {
+                    onDeleteTrack()
+                } else if (isFavorite) {
+                    onToggleFavorite?.invoke()
+                }
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
     }
 }

@@ -34,6 +34,9 @@ interface DiscoverDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCachedTrack(entity: DiscoverTrackCacheEntity)
 
+    @Query("DELETE FROM discover_track_cache WHERE songId = :songId")
+    suspend fun deleteCachedTrack(songId: Long)
+
     @Query("DELETE FROM discover_track_cache WHERE cachedAtMs < :olderThanMs")
     suspend fun pruneOldCache(olderThanMs: Long)
 }

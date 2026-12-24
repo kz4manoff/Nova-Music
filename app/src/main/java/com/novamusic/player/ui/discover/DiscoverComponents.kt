@@ -1,8 +1,10 @@
 package com.novamusic.player.ui.discover
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +30,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.LibraryAddCheck
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -38,14 +42,13 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,8 +65,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,11 +89,22 @@ import com.novamusic.player.data.discover.DiscoverPlaylist
 import com.novamusic.player.data.discover.DiscoverTrack
 import com.novamusic.player.data.discover.DiscoverUrlValidator
 import com.novamusic.player.data.discover.MoroccanRapSuggestions
+import com.novamusic.player.ui.components.DeleteTrackConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassCard
+import com.novamusic.player.ui.components.LiquidGlassSheet
 import com.novamusic.player.ui.components.LiquidGlassSurface
+import com.novamusic.player.ui.components.LocalHapticEnabled
+import com.novamusic.player.ui.components.NovaSheetActionRow
+import com.novamusic.player.ui.components.NovaSheetDivider
+import com.novamusic.player.ui.components.NovaSheetGroupCard
+import com.novamusic.player.ui.components.NovaSheetSectionLabel
+import com.novamusic.player.ui.components.SimpleTrackInfoDialog
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.utils.FormatUtils
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 fun openSafeExternalUrl(context: android.content.Context, rawUrl: String?) {
     val safe = rawUrl?.trim().takeIf { DiscoverUrlValidator.isSafeHttpsUrl(it) } ?: run {
@@ -608,6 +624,7 @@ fun DiscoverHeroBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DiscoverTrackRow(
     track: DiscoverTrack,
@@ -624,10 +641,16 @@ fun DiscoverTrackRow(
     onCancelDownload: () -> Unit,
     onRetryDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
+    onAddToLibrary: (() -> Unit)? = null,
+    onDeleteTrack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val hapticEnabled = LocalHapticEnabled.current
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val accent = MaterialTheme.colorScheme.primary
     val isOffline = downloadItem?.isAvailableOffline == true
     val isDownloading = downloadItem?.status == DiscoverDownloadStatus.DOWNLOADING
@@ -638,13 +661,21 @@ fun DiscoverTrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable {
-                if (isMetadataOnly && originalSourceUrl != null) {
-                    openSafeExternalUrl(context, originalSourceUrl)
-                } else {
-                    onPlay()
+            .combinedClickable(
+                onClick = {
+                    if (isMetadataOnly && originalSourceUrl != null) {
+                        openSafeExternalUrl(context, originalSourceUrl)
+                    } else {
+                        onPlay()
+                    }
+                },
+                onLongClick = {
+                    if (hapticEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    showOptionsSheet = true
                 }
-            }
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -777,113 +808,313 @@ fun DiscoverTrackRow(
                 }
             }
         }
+    }
 
-        Box {
-            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "More options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
+    if (showOptionsSheet) {
+        DiscoverTrackOptionsBottomSheet(
+            track = track,
+            isFavorite = isFavorite,
+            isOffline = isOffline,
+            isMetadataOnly = isMetadataOnly,
+            originalSourceUrl = originalSourceUrl,
+            onDismiss = { showOptionsSheet = false },
+            onPlay = onPlay,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onAddToLibrary = {
+                if (isFavorite) onToggleFavorite()
+                else (onAddToLibrary ?: onToggleFavorite)()
+            },
+            onAddToPlaylist = onAddToPlaylist,
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = if (onOpenAlbum != null && (track.albumId.isNotBlank() || !track.album.equals("Single", ignoreCase = true))) onOpenAlbum else null,
+            onOpenOriginalSource = originalSourceUrl?.let { url -> { openSafeExternalUrl(context, url) } },
+            onDownload = if (track.canDownload && !isOffline) onDownload else null,
+            onViewInfo = { showInfoDialog = true },
+            onShare = {
+                runCatching {
+                    val shareText = buildString {
+                        append("${track.title} — ${track.artist}")
+                        if (originalSourceUrl != null) append("\n$originalSourceUrl")
+                    }
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, track.title)
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share Track"))
+                }
+            },
+            onDeleteTrack = { showDeleteConfirm = true }
+        )
+    }
+
+    if (showInfoDialog) {
+        val providerLabel = DiscoverJsonHelper.providerDisplayLabel(track.providerId)
+        SimpleTrackInfoDialog(
+            title = "Track Information",
+            rows = buildList {
+                add("Title" to track.title)
+                add("Artist" to track.artist)
+                if (track.album.isNotBlank()) add("Album" to track.album)
+                add("Provider" to providerLabel)
+                if (track.genre.isNotBlank()) add("Genre" to track.genre)
+                if (track.durationMs > 0L) add("Duration" to FormatUtils.formatDuration(track.durationMs))
+                if (!track.releaseDate.isNullOrBlank()) add("Release Date" to track.releaseDate)
+                if (!track.licenseLabel.isNullOrBlank()) add("License" to track.licenseLabel)
+                add("Offline Status" to if (isOffline) "Saved Offline" else if (track.canDownload) "Download Available" else "Online Only")
+                if (originalSourceUrl != null) add("Source URL" to originalSourceUrl)
+            },
+            onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        val providerLabel = DiscoverJsonHelper.providerDisplayLabel(track.providerId)
+        val (dialogTitle, dialogMessage, confirmLabel) = if (isOffline) {
+            Triple(
+                "Remove Offline Copy?",
+                "Delete the offline copy of \"${track.title}\" from this device and remove it from your NOVA MUSIC library, favorites, and playlists?",
+                "Remove Offline Copy"
+            )
+        } else {
+            Triple(
+                "Remove from Library?",
+                "Remove \"${track.title}\" from your NOVA MUSIC favorites, playlists, and listening history? This does not delete it from $providerLabel.",
+                "Remove"
+            )
+        }
+        DeleteTrackConfirmDialog(
+            title = dialogTitle,
+            message = dialogMessage,
+            confirmLabel = confirmLabel,
+            onConfirm = {
+                if (onDeleteTrack != null) {
+                    onDeleteTrack()
+                } else if (isOffline) {
+                    onDeleteDownload()
+                } else if (isFavorite) {
+                    onToggleFavorite()
+                }
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiscoverTrackOptionsBottomSheet(
+    track: DiscoverTrack,
+    isFavorite: Boolean,
+    isOffline: Boolean,
+    isMetadataOnly: Boolean,
+    originalSourceUrl: String?,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onAddToLibrary: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenAlbum: (() -> Unit)?,
+    onOpenOriginalSource: (() -> Unit)?,
+    onDownload: (() -> Unit)?,
+    onViewInfo: () -> Unit,
+    onShare: () -> Unit,
+    onDeleteTrack: () -> Unit
+) {
+    val providerLabel = DiscoverJsonHelper.providerDisplayLabel(track.providerId)
+    LiquidGlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                DiscoverArtwork(
+                    url = track.artworkUrl,
+                    contentDescription = track.title,
+                    modifier = Modifier.size(56.dp),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DiscoverSourceBadge(providerId = track.providerId)
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            NovaSheetSectionLabel("Queue & Library")
+            NovaSheetGroupCard {
                 if (!isMetadataOnly) {
-                    DropdownMenuItem(
-                        text = { Text("Play") },
-                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.PlayArrow,
+                        title = "Play",
+                        subtitle = if (isOffline) "Play offline copy" else "Stream from $providerLabel",
+                        highlighted = true,
                         onClick = {
-                            menuExpanded = false
+                            onDismiss()
                             onPlay()
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Play Next") },
-                        leadingIcon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.QueueMusic,
+                        title = "Play Next",
+                        subtitle = "Insert right after the current track",
                         onClick = {
-                            menuExpanded = false
+                            onDismiss()
                             onPlayNext()
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Add to Queue") },
-                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.PlaylistAdd,
+                        title = "Add to Queue",
+                        subtitle = "Append to the end of your queue",
                         onClick = {
-                            menuExpanded = false
+                            onDismiss()
                             onAddToQueue()
                         }
                     )
+                    NovaSheetDivider()
                 }
-                DropdownMenuItem(
-                    text = { Text(if (isFavorite) "Remove Favorite" else "Favorite") },
-                    leadingIcon = {
-                        Icon(
-                            if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null
-                        )
-                    },
+                NovaSheetActionRow(
+                    icon = if (isFavorite) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd,
+                    title = if (isFavorite) "In Library" else "Add to Library",
+                    subtitle = if (isFavorite) "Tap to remove from favorites" else "Save track to your NOVA library",
+                    trailingBadge = if (isFavorite) "Saved" else null,
+                    highlighted = isFavorite,
                     onClick = {
-                        menuExpanded = false
-                        onToggleFavorite()
+                        onDismiss()
+                        onAddToLibrary()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Add to Playlist") },
-                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.PlaylistAdd,
+                    title = "Add to Playlist",
+                    subtitle = "Save to one of your NOVA playlists",
                     onClick = {
-                        menuExpanded = false
+                        onDismiss()
                         onAddToPlaylist()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("View Artist") },
-                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onOpenArtist()
-                    }
-                )
-                if (onOpenAlbum != null && (track.albumId.isNotBlank() || !track.album.equals("Single", ignoreCase = true))) {
-                    DropdownMenuItem(
-                        text = { Text("View Album") },
-                        leadingIcon = { Icon(Icons.Rounded.Album, contentDescription = null) },
+                if (onDownload != null) {
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.Download,
+                        title = "Download for Offline",
+                        subtitle = "Permitted download from $providerLabel",
                         onClick = {
-                            menuExpanded = false
-                            onOpenAlbum()
-                        }
-                    )
-                }
-                if (originalSourceUrl != null) {
-                    DropdownMenuItem(
-                        text = { Text("Open Original Source") },
-                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            openSafeExternalUrl(context, originalSourceUrl)
-                        }
-                    )
-                }
-                when {
-                    isOffline -> DropdownMenuItem(
-                        text = { Text("Remove Offline Copy") },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onDeleteDownload()
-                        }
-                    )
-                    track.canDownload -> DropdownMenuItem(
-                        text = { Text("Download for Offline") },
-                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
+                            onDismiss()
                             onDownload()
                         }
                     )
                 }
+            }
+
+            NovaSheetSectionLabel("Track & Info")
+            NovaSheetGroupCard {
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.Person,
+                    title = "View Artist",
+                    subtitle = track.artist,
+                    onClick = {
+                        onDismiss()
+                        onOpenArtist()
+                    }
+                )
+                if (onOpenAlbum != null) {
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.Album,
+                        title = "View Album",
+                        subtitle = track.album,
+                        onClick = {
+                            onDismiss()
+                            onOpenAlbum()
+                        }
+                    )
+                }
+                if (onOpenOriginalSource != null && originalSourceUrl != null) {
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = Icons.Rounded.OpenInNew,
+                        title = "Open Original Source",
+                        subtitle = "View on $providerLabel",
+                        onClick = {
+                            onDismiss()
+                            onOpenOriginalSource()
+                        }
+                    )
+                }
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Track Information",
+                    subtitle = "Provider, genre, license & source details",
+                    onClick = {
+                        onDismiss()
+                        onViewInfo()
+                    }
+                )
+                NovaSheetDivider()
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.Share,
+                    title = "Share Track",
+                    subtitle = "Share track title and source link",
+                    onClick = {
+                        onDismiss()
+                        onShare()
+                    }
+                )
+            }
+
+            NovaSheetSectionLabel("Manage")
+            NovaSheetGroupCard {
+                NovaSheetActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = if (isOffline) "Remove Offline Copy" else "Delete Track",
+                    subtitle = if (isOffline) {
+                        "Delete offline file and clean library references"
+                    } else {
+                        "Remove from NOVA library (not deleted from $providerLabel)"
+                    },
+                    destructive = true,
+                    onClick = {
+                        onDismiss()
+                        onDeleteTrack()
+                    }
+                )
             }
         }
     }

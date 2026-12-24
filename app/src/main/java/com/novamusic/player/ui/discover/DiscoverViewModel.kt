@@ -883,6 +883,23 @@ class DiscoverViewModel(
         }
     }
 
+    fun addToLibrary(track: DiscoverTrack) {
+        viewModelScope.launch {
+            discoverRepository.cacheTrack(track)
+            musicRepository.addOnlineTrackToLibrary(track.stableSongId)
+            showStatus("Added to Library")
+        }
+    }
+
+    fun removeTrackFromLibrary(track: DiscoverTrack) {
+        viewModelScope.launch {
+            discoverRepository.cancelDownload(track.stableSongId)
+            playerManager.removeSongFromQueueById(track.stableSongId)
+            musicRepository.cleanupDeletedSongMetadata(track.stableSongId, removeOfflineFile = true)
+            showStatus("Removed \"${track.title}\" from NOVA library")
+        }
+    }
+
     fun openArtistByName(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return

@@ -1,15 +1,18 @@
 package com.novamusic.player.ui.home
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +63,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -75,13 +82,20 @@ import com.novamusic.player.data.model.Album
 import com.novamusic.player.data.model.Artist
 import com.novamusic.player.data.model.PlaylistWithSongs
 import com.novamusic.player.data.model.Song
+import com.novamusic.player.ui.components.AddToPlaylistDialog
 import com.novamusic.player.ui.components.AnimatedEqualizerBars
+import com.novamusic.player.ui.components.DeleteSongConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSearchBar
 import com.novamusic.player.ui.components.LiquidGlassSurface
+import com.novamusic.player.ui.components.LocalHapticEnabled
 import com.novamusic.player.ui.components.LocalReducedMotion
+import com.novamusic.player.ui.components.SongOptionsBottomSheet
+import com.novamusic.player.ui.components.TrackInfoDialog
+import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
+import com.novamusic.player.ui.components.shareAudioTrack
 import androidx.compose.ui.graphics.lerp
 import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
@@ -104,11 +118,40 @@ fun HomeScreen(
     availableUpdateVersion: String? = null,
     onOpenUpdates: (() -> Unit)? = null,
     onOpenWrapped: () -> Unit = {},
+    onOpenLyricsForSong: (Song) -> Unit = {},
     bottomContentPadding: Dp
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var optionsSong by remember { mutableStateOf<Song?>(null) }
+    var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var deleteConfirmSong by remember { mutableStateOf<Song?>(null) }
+    var pendingDeleteSong by remember { mutableStateOf<Song?>(null) }
+
+    val favoriteIds = remember(state.favoriteSongs) {
+        state.favoriteSongs.map { it.id }.toSet()
+    }
+
+    val launchDeletePermission = rememberDeletePermissionLauncher { granted ->
+        val song = pendingDeleteSong
+        pendingDeleteSong = null
+        if (song != null) {
+            if (granted) viewModel.completeDeleteAfterPermission(song)
+            else viewModel.notifyDeleteDenied()
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.consumeStatusMessage()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -200,7 +243,8 @@ fun HomeScreen(
                 highResArtwork = state.highResArtwork,
                 onShuffleAll = viewModel::shuffleAll,
                 onBrowseLibrary = onOpenLibrary,
-                onOpenNowPlaying = onOpenNowPlaying
+                onOpenNowPlaying = onOpenNowPlaying,
+                onSongLongClick = { optionsSong = it }
             )
         }
 
@@ -236,7 +280,8 @@ fun HomeScreen(
                     isPlaying = playerState.isPlaying,
                     highResArtwork = state.highResArtwork,
                     showRank = false,
-                    onSongClick = { song -> viewModel.playSong(song, state.recentlyPlayed) }
+                    onSongClick = { song -> viewModel.playSong(song, state.recentlyPlayed) },
+                    onSongLongClick = { optionsSong = it }
                 )
             }
         }
@@ -251,7 +296,8 @@ fun HomeScreen(
                     isPlaying = playerState.isPlaying,
                     highResArtwork = state.highResArtwork,
                     showRank = false,
-                    onSongClick = { song -> viewModel.playSong(song, state.recentlyAdded) }
+                    onSongClick = { song -> viewModel.playSong(song, state.recentlyAdded) },
+                    onSongLongClick = { optionsSong = it }
                 )
             }
         }
@@ -266,7 +312,8 @@ fun HomeScreen(
                     isPlaying = playerState.isPlaying,
                     highResArtwork = state.highResArtwork,
                     showRank = true,
-                    onSongClick = { song -> viewModel.playSong(song, state.mostPlayed) }
+                    onSongClick = { song -> viewModel.playSong(song, state.mostPlayed) },
+                    onSongLongClick = { optionsSong = it }
                 )
             }
         }
@@ -281,7 +328,8 @@ fun HomeScreen(
                     isPlaying = playerState.isPlaying,
                     highResArtwork = state.highResArtwork,
                     showRank = false,
-                    onSongClick = { song -> viewModel.playSong(song, state.favoriteSongs) }
+                    onSongClick = { song -> viewModel.playSong(song, state.favoriteSongs) },
+                    onSongLongClick = { optionsSong = it }
                 )
             }
         }
@@ -314,6 +362,54 @@ fun HomeScreen(
                 showCreatePlaylistDialog = false
             },
             onDismiss = { showCreatePlaylistDialog = false }
+        )
+    }
+
+    optionsSong?.let { song ->
+        SongOptionsBottomSheet(
+            song = song,
+            isFavorite = song.id in favoriteIds,
+            onDismiss = { optionsSong = null },
+            onPlayNext = { viewModel.playNext(song) },
+            onAddToQueue = { viewModel.addToQueue(song) },
+            onAddToLibrary = { viewModel.addToLibrary(song) },
+            onAddToPlaylist = { addToPlaylistSong = song },
+            onToggleFavorite = { viewModel.toggleFavorite(song.id) },
+            onViewLyrics = { onOpenLyricsForSong(song) },
+            onViewInfo = { viewModel.loadTrackInfo(song) },
+            onGoToAlbum = { onOpenAlbum(song.albumId) },
+            onGoToArtist = { onOpenArtist(song.artist) },
+            onShare = { shareAudioTrack(context, song) },
+            onDeleteTrack = { deleteConfirmSong = song }
+        )
+    }
+
+    addToPlaylistSong?.let { song ->
+        AddToPlaylistDialog(
+            playlists = state.playlists,
+            onSelectPlaylist = { pid -> viewModel.addSongToPlaylist(pid, song.id) },
+            onCreatePlaylist = { name -> viewModel.createPlaylistAndAddSong(name, song.id) },
+            onDismiss = { addToPlaylistSong = null }
+        )
+    }
+
+    selectedTrackInfo?.let { (song, info) ->
+        TrackInfoDialog(
+            song = song,
+            fileInfo = info,
+            onDismiss = viewModel::clearTrackInfo
+        )
+    }
+
+    deleteConfirmSong?.let { song ->
+        DeleteSongConfirmDialog(
+            song = song,
+            onConfirm = {
+                deleteConfirmSong = null
+                pendingDeleteSong = song
+                viewModel.deleteTrack(song, launchDeletePermission)
+            },
+            onDismiss = { deleteConfirmSong = null }
         )
     }
 }
@@ -504,6 +600,7 @@ private fun HomeFloatingHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeHeroStage(
     totalSongs: Int,
@@ -515,10 +612,13 @@ private fun HomeHeroStage(
     highResArtwork: Boolean,
     onShuffleAll: () -> Unit,
     onBrowseLibrary: () -> Unit,
-    onOpenNowPlaying: () -> Unit
+    onOpenNowPlaying: () -> Unit,
+    onSongLongClick: (Song) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val palette = LocalArtworkPalette.current
+    val haptic = LocalHapticFeedback.current
+    val hapticEnabled = LocalHapticEnabled.current
 
     LiquidGlassSurface(
         modifier = Modifier
@@ -545,7 +645,15 @@ private fun HomeHeroStage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onOpenNowPlaying),
+                            .combinedClickable(
+                                onClick = onOpenNowPlaying,
+                                onLongClick = {
+                                    if (hapticEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                    onSongLongClick(activeSong)
+                                }
+                            ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LiquidGlassArtwork(
@@ -701,6 +809,7 @@ private fun EmptyLibraryHomeCard(onRescan: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HorizontalSongsSection(
     title: String,
@@ -710,9 +819,12 @@ private fun HorizontalSongsSection(
     isPlaying: Boolean,
     highResArtwork: Boolean,
     showRank: Boolean,
-    onSongClick: (Song) -> Unit
+    onSongClick: (Song) -> Unit,
+    onSongLongClick: (Song) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val haptic = LocalHapticFeedback.current
+    val hapticEnabled = LocalHapticEnabled.current
     Column {
         SectionHeader(title = title, subtitle = subtitle)
         Spacer(modifier = Modifier.height(12.dp))
@@ -726,7 +838,16 @@ private fun HorizontalSongsSection(
                     modifier = Modifier
                         .animateItem()
                         .width(148.dp)
-                        .clickable { onSongClick(song) }
+                        .clip(RoundedCornerShape(22.dp))
+                        .combinedClickable(
+                            onClick = { onSongClick(song) },
+                            onLongClick = {
+                                if (hapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onSongLongClick(song)
+                            }
+                        )
                 ) {
                     Box {
                         LiquidGlassArtwork(

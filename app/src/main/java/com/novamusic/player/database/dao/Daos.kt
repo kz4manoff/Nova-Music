@@ -65,6 +65,9 @@ interface HistoryDao {
         upsertHistory(updated)
     }
 
+    @Query("DELETE FROM playback_history WHERE songId = :songId")
+    suspend fun deleteHistoryForSong(songId: Long)
+
     @Query("DELETE FROM playback_history")
     suspend fun clearHistory()
 }
@@ -97,6 +100,9 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId AND songId = :songId")
     suspend fun removeSongFromPlaylist(playlistId: Long, songId: Long)
+
+    @Query("DELETE FROM playlist_songs WHERE songId = :songId")
+    suspend fun removeSongFromAllPlaylists(songId: Long)
 
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId")
     suspend fun clearPlaylistSongs(playlistId: Long)

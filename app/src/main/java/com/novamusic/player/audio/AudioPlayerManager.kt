@@ -862,6 +862,22 @@ class AudioPlayerManager(
         }
     }
 
+    fun removeSongFromQueueById(songId: Long) {
+        val controller = mediaController ?: return
+        val idString = songId.toString()
+        var removed = false
+        for (i in controller.mediaItemCount - 1 downTo 0) {
+            if (controller.getMediaItemAt(i).mediaId == idString) {
+                controller.removeMediaItem(i)
+                removed = true
+            }
+        }
+        if (removed) {
+            syncStateFromController()
+            persistPlaybackSnapshot()
+        }
+    }
+
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val controller = mediaController ?: return
         val count = controller.mediaItemCount

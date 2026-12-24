@@ -167,7 +167,10 @@ fun DiscoverScreen(
                     onPlayNext = { youTubeViewModel.playNextInQueue(it) },
                     onAddToQueue = { youTubeViewModel.addToQueue(it) },
                     onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
-                    onToggleFavorite = { youTubeViewModel.toggleFavorite(it) }
+                    onToggleFavorite = { youTubeViewModel.toggleFavorite(it) },
+                    onAddToLibrary = { youTubeViewModel.addToLibrary(it) },
+                    onDeleteTrack = { youTubeViewModel.removeFromLibrary(it) },
+                    onViewChannelSearch = { youTubeViewModel.searchArtistSuggestion(it) }
                 )
             }
         }
@@ -201,7 +204,9 @@ fun DiscoverScreen(
                     onDownload = viewModel::startDownload,
                     onCancelDownload = viewModel::cancelDownload,
                     onRetryDownload = viewModel::retryDownload,
-                    onDeleteDownload = viewModel::deleteDownload
+                    onDeleteDownload = viewModel::deleteDownload,
+                    onAddToLibrary = viewModel::addToLibrary,
+                    onDeleteTrack = viewModel::removeTrackFromLibrary
                 )
             }
         }
@@ -230,7 +235,9 @@ fun DiscoverScreen(
                     onDownload = viewModel::startDownload,
                     onCancelDownload = viewModel::cancelDownload,
                     onRetryDownload = viewModel::retryDownload,
-                    onDeleteDownload = viewModel::deleteDownload
+                    onDeleteDownload = viewModel::deleteDownload,
+                    onAddToLibrary = viewModel::addToLibrary,
+                    onDeleteTrack = viewModel::removeTrackFromLibrary
                 )
             }
         }
@@ -263,7 +270,10 @@ fun DiscoverScreen(
                 onAddToQueue = { youTubeViewModel.addToQueue(it) },
                 onAddToPlaylist = { youTubeViewModel.requestAddToPlaylist(it) },
                 onToggleFavorite = { youTubeViewModel.toggleFavorite(it) },
-                onLoadMoreNewReleases = youTubeViewModel::loadMoreNewReleases
+                onLoadMoreNewReleases = youTubeViewModel::loadMoreNewReleases,
+                onAddToLibrary = { youTubeViewModel.addToLibrary(it) },
+                onDeleteTrack = { youTubeViewModel.removeFromLibrary(it) },
+                onViewChannelSearch = { youTubeViewModel.searchArtistSuggestion(it) }
             )
         }
     }
@@ -342,7 +352,9 @@ private fun DiscoverExploreContent(
     onDownload: (com.novamusic.player.data.discover.DiscoverTrack) -> Unit,
     onCancelDownload: (Long) -> Unit,
     onRetryDownload: (DiscoverDownloadItem) -> Unit,
-    onDeleteDownload: (Long) -> Unit
+    onDeleteDownload: (Long) -> Unit,
+    onAddToLibrary: ((com.novamusic.player.data.discover.DiscoverTrack) -> Unit)? = null,
+    onDeleteTrack: ((com.novamusic.player.data.discover.DiscoverTrack) -> Unit)? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val feed = state.feed
@@ -471,7 +483,9 @@ private fun DiscoverExploreContent(
                         onDownload = { onDownload(track) },
                         onCancelDownload = { onCancelDownload(track.stableSongId) },
                         onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                        onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                        onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                        onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                        onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                     )
                 }
                 if (state.selectedCategory != DiscoverCategory.ALL && state.categoryHasMore) {
@@ -548,7 +562,9 @@ private fun DiscoverExploreContent(
                         onDownload = { onDownload(track) },
                         onCancelDownload = { onCancelDownload(track.stableSongId) },
                         onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                        onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                        onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                        onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                        onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                     )
                 }
             }
@@ -578,7 +594,9 @@ private fun DiscoverExploreContent(
                         onDownload = { onDownload(track) },
                         onCancelDownload = { onCancelDownload(track.stableSongId) },
                         onRetryDownload = { downloadsById[track.stableSongId]?.let(onRetryDownload) },
-                        onDeleteDownload = { onDeleteDownload(track.stableSongId) }
+                        onDeleteDownload = { onDeleteDownload(track.stableSongId) },
+                        onAddToLibrary = onAddToLibrary?.let { cb -> { cb(track) } },
+                        onDeleteTrack = onDeleteTrack?.let { cb -> { cb(track) } }
                     )
                 }
             } else {

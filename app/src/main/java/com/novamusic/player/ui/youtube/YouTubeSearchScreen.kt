@@ -68,7 +68,10 @@ fun YouTubeSearchScreen(
     onAddToQueue: (YouTubeVideoItem) -> Unit,
     onAddToPlaylist: (YouTubeVideoItem) -> Unit,
     onToggleFavorite: (YouTubeVideoItem) -> Unit,
-    onLoadMoreNewReleases: () -> Unit = {}
+    onLoadMoreNewReleases: () -> Unit = {},
+    onAddToLibrary: ((YouTubeVideoItem) -> Unit)? = null,
+    onDeleteTrack: ((YouTubeVideoItem) -> Unit)? = null,
+    onViewChannelSearch: ((String) -> Unit)? = null
 ) {
     val novaColors = LocalNovaColors.current
     val accent = MaterialTheme.colorScheme.primary
@@ -290,7 +293,15 @@ fun YouTubeSearchScreen(
                                     ) { item ->
                                         YouTubeVideoCard(
                                             item = item,
-                                            onPlay = { onPlay(item, state.newReleases) }
+                                            isFavorite = item.stableSongId in favoriteIds,
+                                            onPlay = { onPlay(item, state.newReleases) },
+                                            onPlayNextInQueue = { onPlayNext(item) },
+                                            onAddToQueue = { onAddToQueue(item) },
+                                            onAddToPlaylist = { onAddToPlaylist(item) },
+                                            onToggleFavorite = { onToggleFavorite(item) },
+                                            onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                                         )
                                     }
                                     if (state.isLoadingMoreNewReleases) {
@@ -335,7 +346,10 @@ fun YouTubeSearchScreen(
                                     onPlayNextInQueue = { onPlayNext(item) },
                                     onAddToQueue = { onAddToQueue(item) },
                                     onAddToPlaylist = { onAddToPlaylist(item) },
-                                    onToggleFavorite = { onToggleFavorite(item) }
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                                    onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                                    onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                                 )
                             }
 
@@ -513,7 +527,10 @@ fun YouTubeDiscoverContent(
     onPlayNext: (YouTubeVideoItem) -> Unit,
     onAddToQueue: (YouTubeVideoItem) -> Unit,
     onAddToPlaylist: (YouTubeVideoItem) -> Unit,
-    onToggleFavorite: (YouTubeVideoItem) -> Unit
+    onToggleFavorite: (YouTubeVideoItem) -> Unit,
+    onAddToLibrary: ((YouTubeVideoItem) -> Unit)? = null,
+    onDeleteTrack: ((YouTubeVideoItem) -> Unit)? = null,
+    onViewChannelSearch: ((String) -> Unit)? = null
 ) {
     val feed = state.feed
     LazyColumn(
@@ -617,7 +634,15 @@ fun YouTubeDiscoverContent(
                             items(feed.trendingMusic, key = { "yt_tr_${it.videoId}" }) { item ->
                                 YouTubeVideoCard(
                                     item = item,
-                                    onPlay = { onPlayVideo(item, feed.trendingMusic) }
+                                    isFavorite = item.stableSongId in favoriteIds,
+                                    onPlay = { onPlayVideo(item, feed.trendingMusic) },
+                                    onPlayNextInQueue = { onPlayNext(item) },
+                                    onAddToQueue = { onAddToQueue(item) },
+                                    onAddToPlaylist = { onAddToPlaylist(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                                    onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                                    onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                                 )
                             }
                         }
@@ -645,7 +670,10 @@ fun YouTubeDiscoverContent(
                             onPlayNextInQueue = { onPlayNext(item) },
                             onAddToQueue = { onAddToQueue(item) },
                             onAddToPlaylist = { onAddToPlaylist(item) },
-                            onToggleFavorite = { onToggleFavorite(item) }
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                         )
                     }
                 }
@@ -668,7 +696,15 @@ fun YouTubeDiscoverContent(
                             items(feed.newMusic, key = { "yt_nm_${it.videoId}" }) { item ->
                                 YouTubeVideoCard(
                                     item = item,
-                                    onPlay = { onPlayVideo(item, feed.newMusic) }
+                                    isFavorite = item.stableSongId in favoriteIds,
+                                    onPlay = { onPlayVideo(item, feed.newMusic) },
+                                    onPlayNextInQueue = { onPlayNext(item) },
+                                    onAddToQueue = { onAddToQueue(item) },
+                                    onAddToPlaylist = { onAddToPlaylist(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                                    onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                                    onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                                 )
                             }
                         }
@@ -694,7 +730,10 @@ fun YouTubeDiscoverContent(
                             onPlayNextInQueue = { onPlayNext(item) },
                             onAddToQueue = { onAddToQueue(item) },
                             onAddToPlaylist = { onAddToPlaylist(item) },
-                            onToggleFavorite = { onToggleFavorite(item) }
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                            onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                            onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                         )
                     }
                 }
@@ -717,7 +756,15 @@ fun YouTubeDiscoverContent(
                             items(feed.internationalMusic, key = { "yt_in_${it.videoId}" }) { item ->
                                 YouTubeVideoCard(
                                     item = item,
-                                    onPlay = { onPlayVideo(item, feed.internationalMusic) }
+                                    isFavorite = item.stableSongId in favoriteIds,
+                                    onPlay = { onPlayVideo(item, feed.internationalMusic) },
+                                    onPlayNextInQueue = { onPlayNext(item) },
+                                    onAddToQueue = { onAddToQueue(item) },
+                                    onAddToPlaylist = { onAddToPlaylist(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onViewChannelSearch = onViewChannelSearch?.let { cb -> { cb(item.channelTitle) } },
+                                    onAddToLibrary = onAddToLibrary?.let { cb -> { cb(item) } },
+                                    onDeleteTrack = onDeleteTrack?.let { cb -> { cb(item) } }
                                 )
                             }
                         }

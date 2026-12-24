@@ -475,6 +475,21 @@ class YouTubeViewModel(
         }
     }
 
+    fun addToLibrary(item: YouTubeVideoItem) {
+        viewModelScope.launch {
+            youTubeRepository.cacheForPlaylist(item)
+            musicRepository.addOnlineTrackToLibrary(item.stableSongId)
+            showStatus("Added to NOVA library")
+        }
+    }
+
+    fun removeFromLibrary(item: YouTubeVideoItem) {
+        viewModelScope.launch {
+            musicRepository.cleanupDeletedSongMetadata(item.stableSongId, removeOfflineFile = false)
+            showStatus("Removed from NOVA library (not deleted from YouTube)")
+        }
+    }
+
     fun requestAddToPlaylist(item: YouTubeVideoItem) {
         _uiState.update { it.copy(itemPendingPlaylist = item) }
     }

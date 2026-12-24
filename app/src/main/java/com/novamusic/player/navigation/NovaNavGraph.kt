@@ -527,6 +527,7 @@ fun NovaMainAppShell(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -748,6 +749,8 @@ fun NovaMainAppShell(
                             viewModel = libraryViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -771,6 +774,8 @@ fun NovaMainAppShell(
                             viewModel = libraryViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -795,6 +800,8 @@ fun NovaMainAppShell(
                             viewModel = libraryViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -818,6 +825,8 @@ fun NovaMainAppShell(
                             viewModel = libraryViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -832,6 +841,9 @@ fun NovaMainAppShell(
                             isFavoritesMode = false,
                             viewModel = playlistsViewModel,
                             onBack = { navController.popBackStack() },
+                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -842,6 +854,9 @@ fun NovaMainAppShell(
                             isFavoritesMode = true,
                             viewModel = playlistsViewModel,
                             onBack = { navController.popBackStack() },
+                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                            onOpenAlbum = { id -> navController.navigate(NovaDestinations.albumDetail(id)) },
+                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -390,6 +391,7 @@ fun LiquidGlassBackdrop(
  * - Subtle top & bottom inner bevel shadows for physical lens thickness
  * - Ultra-thin variable-alpha luminous rim (no heavy boxy borders or neon outlines)
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,
@@ -401,6 +403,7 @@ fun LiquidGlassSurface(
     opaqueSurface: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val novaColors = LocalNovaColors.current
@@ -408,14 +411,17 @@ fun LiquidGlassSurface(
     val accent = accentTint ?: palette.primary
     val isLight = novaColors.isLight
     val api31Boost = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 1f else 1.15f
+    val hapticEnabled = LocalHapticEnabled.current
+    val haptic = LocalHapticFeedback.current
 
     var rootPos by remember { mutableFloatStateOf(0f) }
     var rootX by remember { mutableFloatStateOf(0f) }
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val hasInteraction = onClick != null || onLongClick != null
     val pressScale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 0.968f else 1f,
+        targetValue = if (hasInteraction && isPressed) 0.968f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -464,14 +470,24 @@ fun LiquidGlassSurface(
         )
     )
 
-    val clickableMod = if (onClick != null) {
-        Modifier.clickable(
+    val clickableMod = when {
+        onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = { onClick?.invoke() },
+            onLongClick = {
+                if (hapticEnabled) {
+                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                }
+                onLongClick()
+            }
+        )
+        onClick != null -> Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick
         )
-    } else {
-        Modifier
+        else -> Modifier
     }
 
     Box(
@@ -553,6 +569,7 @@ fun LiquidGlassCard(
     elevation: Dp = 12.dp,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     LiquidGlassSurface(
@@ -563,6 +580,7 @@ fun LiquidGlassCard(
         elevation = elevation,
         contentPadding = contentPadding,
         onClick = onClick,
+        onLongClick = onLongClick,
         content = content
     )
 }

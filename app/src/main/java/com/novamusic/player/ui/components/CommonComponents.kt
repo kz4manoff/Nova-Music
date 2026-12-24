@@ -1,8 +1,13 @@
 package com.novamusic.player.ui.components
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -14,9 +19,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -43,19 +51,23 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.LibraryAddCheck
 import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,7 +88,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,6 +102,7 @@ import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.PlaylistWithSongs
 import com.novamusic.player.data.model.SleepTimerState
 import com.novamusic.player.data.model.Song
+import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.utils.FormatUtils
@@ -174,6 +190,7 @@ fun NovaAlbumArtwork(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongListItem(
     song: Song,
@@ -182,11 +199,13 @@ fun SongListItem(
     isFavorite: Boolean,
     onClick: () -> Unit,
     onFavoriteClick: () -> Unit,
-    onMoreClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     highResArtwork: Boolean = true
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val hapticEnabled = LocalHapticEnabled.current
+    val haptic = LocalHapticFeedback.current
     val favScale by animateFloatAsState(
         targetValue = if (isFavorite) 1.18f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
@@ -197,7 +216,7 @@ fun SongListItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -281,18 +300,6 @@ fun SongListItem(
                     modifier = Modifier.size(19.dp)
                 )
             }
-
-            IconButton(
-                onClick = onMoreClick,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track Options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.size(19.dp)
-                )
-            }
         }
     }
 
@@ -304,7 +311,8 @@ fun SongListItem(
             shape = RoundedCornerShape(20.dp),
             highlighted = true,
             elevation = 14.dp,
-            onClick = onClick
+            onClick = onClick,
+            onLongClick = onLongClick
         ) {
             rowContent()
         }
@@ -314,7 +322,15 @@ fun SongListItem(
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .clickable(onClick = onClick)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        if (hapticEnabled) {
+                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                        }
+                        onLongClick()
+                    }
+                )
         ) {
             rowContent()
             HorizontalDivider(
@@ -346,12 +362,28 @@ fun MiniPlayer(
 }
 
 fun shareAudioTrack(context: Context, song: Song) {
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = song.mimeType.ifBlank { "audio/*" }
-        putExtra(Intent.EXTRA_STREAM, song.uri)
-        putExtra(Intent.EXTRA_SUBJECT, song.title)
-        putExtra(Intent.EXTRA_TEXT, "${song.title} — ${song.artist}")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val shareIntent = if (song.isOnline && !song.isDownloaded) {
+        val shareUrl = song.path.takeIf { it.startsWith("https://") }
+            ?: song.licenseUrl?.takeIf { it.startsWith("https://") }
+            ?: song.downloadUrl?.takeIf { it.startsWith("https://") }
+        val shareText = if (shareUrl != null) {
+            "${song.title} — ${song.artist}\n$shareUrl"
+        } else {
+            "${song.title} — ${song.artist}"
+        }
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, song.title)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND).apply {
+            type = song.mimeType.ifBlank { "audio/*" }
+            putExtra(Intent.EXTRA_STREAM, song.uri)
+            putExtra(Intent.EXTRA_SUBJECT, song.title)
+            putExtra(Intent.EXTRA_TEXT, "${song.title} — ${song.artist}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
     runCatching {
         val chooser = Intent.createChooser(shareIntent, "Share \"${song.title}\"").apply {
@@ -416,11 +448,14 @@ fun NovaSheetActionRow(
     subtitle: String? = null,
     trailingBadge: String? = null,
     highlighted: Boolean = false,
+    destructive: Boolean = false,
     showChevron: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
+    val activeTint = if (destructive) errorColor else accent
     val novaColors = LocalNovaColors.current
     val reducedMotion = LocalReducedMotion.current
     val performHaptic = rememberNovaHaptic()
@@ -434,7 +469,7 @@ fun NovaSheetActionRow(
     )
     val pressBg by animateColorAsState(
         targetValue = if (isPressed && enabled) {
-            accent.copy(alpha = if (novaColors.isLight) 0.08f else 0.12f)
+            activeTint.copy(alpha = if (novaColors.isLight) 0.08f else 0.14f)
         } else {
             Color.Transparent
         },
@@ -468,15 +503,23 @@ fun NovaSheetActionRow(
                 .size(36.dp)
                 .clip(RoundedCornerShape(11.dp))
                 .background(
-                    if (highlighted) accent.copy(alpha = 0.16f)
-                    else novaColors.recessedSurface.copy(alpha = if (novaColors.isLight) 0.92f else 0.78f)
+                    when {
+                        destructive -> errorColor.copy(alpha = 0.15f)
+                        highlighted -> accent.copy(alpha = 0.16f)
+                        else -> novaColors.recessedSurface.copy(alpha = if (novaColors.isLight) 0.92f else 0.78f)
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (highlighted) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                tint = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    destructive -> errorColor
+                    highlighted -> accent
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                },
                 modifier = Modifier.size(19.dp)
             )
         }
@@ -487,7 +530,12 @@ fun NovaSheetActionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = if (highlighted) accent else MaterialTheme.colorScheme.onSurface,
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                    destructive -> errorColor
+                    highlighted -> accent
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -508,7 +556,7 @@ fun NovaSheetActionRow(
                 modifier = Modifier
                     .clip(RoundedCornerShape(9.dp))
                     .background(
-                        if (highlighted) accent.copy(alpha = 0.14f)
+                        if (highlighted || destructive) activeTint.copy(alpha = 0.14f)
                         else novaColors.recessedSurface.copy(alpha = 0.92f)
                     )
                     .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -516,7 +564,7 @@ fun NovaSheetActionRow(
                 Text(
                     text = trailingBadge,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = if (highlighted && !novaColors.isLight) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if ((highlighted || destructive) && !novaColors.isLight) activeTint else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -528,7 +576,7 @@ fun NovaSheetActionRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                tint = if (destructive) errorColor.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -547,9 +595,12 @@ fun SongOptionsBottomSheet(
     onToggleFavorite: () -> Unit,
     onViewLyrics: () -> Unit,
     onViewInfo: () -> Unit,
+    onAddToLibrary: (() -> Unit)? = null,
     onGoToAlbum: (() -> Unit)? = null,
     onGoToArtist: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDeleteTrack: (() -> Unit)? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val performHaptic = rememberNovaHaptic()
@@ -561,6 +612,19 @@ fun SongOptionsBottomSheet(
             onDismiss()
             action()
         }
+    }
+
+    val isOnline = song.isOnline
+    val inLibrary = !isOnline || isFavorite
+    val deleteTitle = when {
+        song.isOnline && song.isDownloaded -> "Remove Offline Copy"
+        song.isOnline -> "Remove from Library"
+        else -> "Delete Track"
+    }
+    val deleteSubtitle = when {
+        song.isOnline && song.isDownloaded -> "Delete offline file & library entry"
+        song.isOnline -> "Remove from favorites, playlists & history"
+        else -> "Permanently delete file from device"
     }
 
     LiquidGlassSheet(onDismissRequest = onDismiss) {
@@ -610,7 +674,7 @@ fun SongOptionsBottomSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${song.fileExtension.ifBlank { "AUDIO" }} • ${FormatUtils.formatDuration(song.durationMs)}",
+                            text = "${song.fileExtension.ifBlank { if (isOnline) "ONLINE" else "AUDIO" }} • ${FormatUtils.formatDuration(song.durationMs)}",
                             style = NovaMonoTelemetry.copy(fontSize = 10.5.sp),
                             color = accent,
                             maxLines = 1
@@ -648,6 +712,26 @@ fun SongOptionsBottomSheet(
                         title = "Add to Queue",
                         subtitle = "Append to the end of playing queue",
                         onClick = { runSingleAction(onAddToQueue) }
+                    )
+                    NovaSheetDivider()
+                    NovaSheetActionRow(
+                        icon = if (inLibrary) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd,
+                        title = if (inLibrary) "In Library" else "Add to Library",
+                        subtitle = when {
+                            !isOnline -> "Saved in your device library"
+                            isFavorite -> "Saved to your NOVA library"
+                            else -> "Save track to your NOVA library"
+                        },
+                        trailingBadge = if (inLibrary) "Saved" else null,
+                        highlighted = inLibrary && isOnline,
+                        enabled = !inLibrary || (isOnline && onAddToLibrary != null),
+                        onClick = {
+                            if (onAddToLibrary != null) {
+                                runSingleAction(onAddToLibrary)
+                            } else if (isOnline && !isFavorite) {
+                                runSingleAction(onToggleFavorite)
+                            }
+                        }
                     )
                     NovaSheetDivider()
                     NovaSheetActionRow(
@@ -694,8 +778,8 @@ fun SongOptionsBottomSheet(
                     }
                     NovaSheetActionRow(
                         icon = Icons.Rounded.Info,
-                        title = "View Track Details",
-                        subtitle = "Format, bitrate, sample rate & file path",
+                        title = "Track Information",
+                        subtitle = "Format, bitrate, sample rate & source details",
                         showChevron = true,
                         onClick = { runSingleAction(onViewInfo) }
                     )
@@ -703,13 +787,201 @@ fun SongOptionsBottomSheet(
                         NovaSheetDivider()
                         NovaSheetActionRow(
                             icon = Icons.Rounded.Share,
-                            title = "Share",
-                            subtitle = "Send audio track via system share sheet",
+                            title = "Share Track",
+                            subtitle = "Send via system share sheet",
                             showChevron = true,
                             onClick = { runSingleAction(onShare) }
                         )
                     }
                 }
+            }
+
+            // Manage / Delete Group
+            if (onRemoveFromPlaylist != null || onDeleteTrack != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NovaSheetSectionLabel("Manage")
+                    NovaSheetGroupCard {
+                        if (onRemoveFromPlaylist != null) {
+                            NovaSheetActionRow(
+                                icon = Icons.Rounded.RemoveCircleOutline,
+                                title = "Remove from Playlist",
+                                subtitle = "Keep track in library and device storage",
+                                destructive = true,
+                                onClick = { runSingleAction(onRemoveFromPlaylist) }
+                            )
+                            if (onDeleteTrack != null) {
+                                NovaSheetDivider()
+                            }
+                        }
+                        if (onDeleteTrack != null) {
+                            NovaSheetActionRow(
+                                icon = Icons.Rounded.DeleteOutline,
+                                title = deleteTitle,
+                                subtitle = deleteSubtitle,
+                                destructive = true,
+                                onClick = { runSingleAction(onDeleteTrack) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DeleteTrackConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Delete",
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalArtworkPalette.current
+    val containerColor = lerp(Color(0xF5121212), palette.deepTint, 0.22f)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
+        containerColor = containerColor,
+        titleContentColor = Color.White,
+        textContentColor = Color.White.copy(alpha = 0.82f),
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.2f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Cancel", color = Color.White.copy(alpha = 0.9f))
+            }
+        }
+    )
+}
+
+@Composable
+fun DeleteSongConfirmDialog(
+    song: Song,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val providerName = song.sourceProvider?.replaceFirstChar { it.uppercase() } ?: "the source provider"
+    val (title, message, confirmLabel) = when {
+        song.isOnline && song.isDownloaded -> Triple(
+            "Remove Offline Copy?",
+            "Delete the offline copy of \"${song.title}\" from this device and remove it from your saved library, favorites, and playlists?",
+            "Remove Offline Copy"
+        )
+        song.isOnline -> Triple(
+            "Remove from Library?",
+            "Remove \"${song.title}\" from your NOVA MUSIC favorites, playlists, and listening history? This does not delete it from $providerName.",
+            "Remove"
+        )
+        else -> Triple(
+            "Delete Track?",
+            "Permanently delete \"${song.title}\" from your device storage and remove it from playlists and favorites?",
+            "Delete File"
+        )
+    }
+    DeleteTrackConfirmDialog(
+        title = title,
+        message = message,
+        confirmLabel = confirmLabel,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+fun SimpleTrackInfoDialog(
+    title: String,
+    rows: List<Pair<String, String>>,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalArtworkPalette.current
+    val containerColor = lerp(Color(0xF5121212), palette.deepTint, 0.22f)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
+        containerColor = containerColor,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rows.forEach { (label, value) ->
+                    if (value.isNotBlank()) {
+                        InfoRow(label, value)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+fun rememberDeletePermissionLauncher(
+    onPermissionResult: (Boolean) -> Unit
+): (IntentSender) -> Unit {
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        onPermissionResult(result.resultCode == Activity.RESULT_OK)
+    }
+    return remember(launcher) {
+        { intentSender ->
+            runCatching {
+                launcher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }.onFailure {
+                onPermissionResult(false)
             }
         }
     }

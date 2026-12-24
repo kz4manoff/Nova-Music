@@ -1,10 +1,13 @@
 package com.novamusic.player.data.scanner
 
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.Context
+import android.content.IntentSender
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
@@ -14,6 +17,12 @@ import com.novamusic.player.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+sealed class TrackDeleteResult {
+    data object Deleted : TrackDeleteResult()
+    data class RequiresPermission(val intentSender: IntentSender) : TrackDeleteResult()
+    data class Failed(val reason: String) : TrackDeleteResult()
+}
 
 class MusicScanner(private val context: Context) {
 
@@ -370,5 +379,71 @@ class MusicScanner(private val context: Context) {
         }
         walk(root)
         collected.sortedBy { it.title.lowercase() }
+    }
+
+    suspend fun deleteLocalTrack(song: Song): TrackDeleteResult = withContext(Dispatchers.IO) {
+        if (song.isOnline) {
+            return@withContext TrackDeleteResult.Failed("Remote tracks cannot be deleted from the source provider.")
+        }
+        val uri = song.uri
+        if (uri == Uri.EMPTY) {
+            return@withContext TrackDeleteResult.Failed("Track location is unavailable.")
+        }
+
+        when (uri.scheme?.lowercase()) {
+            "file" -> {
+                val path = uri.path ?: song.path
+                val file = File(path)
+                val deleted = if (file.exists()) runCatching { file.delete() }.getOrDefault(false) else true
+                if (deleted) TrackDeleteResult.Deleted
+                else TrackDeleteResult.Failed("Could not delete file from device storage.")
+            }
+            "content" -> {
+                val isDocumentUri = runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)
+                if (song.folderPath == "SAF" || isDocumentUri) {
+                    val deleted = runCatching {
+                        val doc = DocumentFile.fromSingleUri(context, uri)
+                        doc?.delete() == true || DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    }.getOrDefault(false)
+                    return@withContext if (deleted) {
+                        TrackDeleteResult.Deleted
+                    } else {
+                        TrackDeleteResult.Failed("Permission denied to delete this file from the selected folder.")
+                    }
+                }
+
+                try {
+                    val rows = context.contentResolver.delete(uri, null, null)
+                    if (rows > 0) {
+                        TrackDeleteResult.Deleted
+                    } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val pending = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                            TrackDeleteResult.RequiresPermission(pending.intentSender)
+                        } else {
+                            TrackDeleteResult.Failed("File could not be deleted or no longer exists.")
+                        }
+                    }
+                } catch (e: SecurityException) {
+                    when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                            runCatching {
+                                val pending = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                                TrackDeleteResult.RequiresPermission(pending.intentSender)
+                            }.getOrElse {
+                                TrackDeleteResult.Failed("Storage permission is required to delete this track.")
+                            }
+                        }
+                        Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is RecoverableSecurityException -> {
+                            TrackDeleteResult.RequiresPermission(e.userAction.actionIntent.intentSender)
+                        }
+                        else -> TrackDeleteResult.Failed("Storage permission is required to delete this track.")
+                    }
+                } catch (e: Exception) {
+                    TrackDeleteResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Could not delete track.")
+                }
+            }
+            else -> TrackDeleteResult.Failed("Unsupported track location for deletion.")
+        }
     }
 }

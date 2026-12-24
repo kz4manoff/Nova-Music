@@ -1,6 +1,7 @@
 package com.novamusic.player.data.repository
 
 import android.net.Uri
+import android.os.Build
 import com.novamusic.player.data.model.Album
 import com.novamusic.player.data.model.Artist
 import com.novamusic.player.data.model.AudioFileInfo
@@ -12,7 +13,9 @@ import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.scanner.MusicScanner
+import com.novamusic.player.data.scanner.TrackDeleteResult
 import com.novamusic.player.database.NovaDatabase
+import java.io.File
 import com.novamusic.player.database.entities.CustomPresetEntity
 import com.novamusic.player.database.entities.FavoriteFolderEntity
 import com.novamusic.player.database.entities.FavoriteSongEntity
@@ -44,6 +47,7 @@ class MusicRepository(
     private val folderDao = database.folderDao()
     private val presetDao = database.equalizerPresetDao()
     private val lyricsDao = database.lyricsDao()
+    private val discoverDao = database.discoverDao()
 
     private val _rawSongs = MutableStateFlow<List<Song>>(emptyList())
     private val _allSongs = MutableStateFlow<List<Song>>(emptyList())
@@ -349,6 +353,55 @@ class MusicRepository(
         } else {
             lyricsDao.saveLyrics(TrackLyricsEntity(songId = songId, rawLyrics = rawLyrics))
         }
+    }
+
+    suspend fun addOnlineTrackToLibrary(songId: Long) {
+        favoriteDao.addFavorite(FavoriteSongEntity(songId = songId))
+    }
+
+    suspend fun cleanupDeletedSongMetadata(songId: Long, removeOfflineFile: Boolean = false) {
+        favoriteDao.removeFavorite(songId)
+        playlistDao.removeSongFromAllPlaylists(songId)
+        historyDao.deleteHistoryForSong(songId)
+        lyricsDao.deleteLyrics(songId)
+        if (removeOfflineFile) {
+            val dl = discoverDao.getDownload(songId)
+            if (dl != null && dl.localFilePath.isNotBlank()) {
+                runCatching { File(dl.localFilePath).delete() }
+                runCatching { File("${dl.localFilePath}.part").delete() }
+            }
+            discoverDao.deleteDownload(songId)
+            discoverDao.deleteCachedTrack(songId)
+        }
+        _rawSongs.value = _rawSongs.value.filterNot { it.id == songId }
+        _allSongs.value = _allSongs.value.filterNot { it.id == songId }
+        _onlineSongs.value = _onlineSongs.value.filterNot { it.id == songId }
+    }
+
+    suspend fun deleteTrack(song: Song): TrackDeleteResult {
+        return if (song.isOnline) {
+            cleanupDeletedSongMetadata(song.id, removeOfflineFile = true)
+            TrackDeleteResult.Deleted
+        } else {
+            val result = scanner.deleteLocalTrack(song)
+            if (result is TrackDeleteResult.Deleted) {
+                cleanupDeletedSongMetadata(song.id, removeOfflineFile = false)
+                refreshLibrary()
+            }
+            result
+        }
+    }
+
+    suspend fun completeDeleteAfterPermission(song: Song): TrackDeleteResult {
+        if (!song.isOnline && Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            val retryResult = scanner.deleteLocalTrack(song)
+            if (retryResult !is TrackDeleteResult.Deleted) {
+                return retryResult
+            }
+        }
+        cleanupDeletedSongMetadata(song.id, removeOfflineFile = false)
+        refreshLibrary()
+        return TrackDeleteResult.Deleted
     }
 
     suspend fun getAudioFileInfo(song: Song): AudioFileInfo = scanner.getAudioFileInfo(song)
