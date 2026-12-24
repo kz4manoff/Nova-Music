@@ -1016,8 +1016,8 @@ fun CollectionDetailScreen(
                     LiquidGlassArtwork(
                         artworkUri = artworkUri,
                         contentDescription = title,
-                        modifier = Modifier.size(96.dp),
-                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.size(132.dp),
+                        shape = RoundedCornerShape(12.dp),
                         shadowElevation = 22.dp,
                         highRes = state.highResArtwork
                     )

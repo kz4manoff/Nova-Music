@@ -1,5 +1,9 @@
 package com.novamusic.player.ui.search
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,7 +139,7 @@ fun SearchScreen(
                         }
                     }
 
-                    items(state.genres.take(8), key = { it.name }) { genre ->
+                    items(if (state.searchQuery.isBlank()) emptyList() else state.genres.take(8), key = { it.name }) { genre ->
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             elevation = 6.dp,
@@ -147,6 +151,49 @@ fun SearchScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                    }
+                }
+            }
+
+            if (state.searchQuery.isBlank() && state.genres.isNotEmpty()) {
+                item(key = "search_genre_tiles") {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Browse genres",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        state.genres.take(8).chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pair.forEach { genre ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(84.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFFB0002A), Color(0xFF2A0610))
+                                                )
+                                            )
+                                            .clickable { onOpenGenre(genre.name) }
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = genre.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }

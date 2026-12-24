@@ -1,5 +1,14 @@
 package com.novamusic.player.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.novamusic.player.ui.components.LocalGlassBackdrop
+import com.novamusic.player.ui.components.glassBackdropSource
+import com.novamusic.player.ui.components.novaGlass
+import com.novamusic.player.ui.components.rememberGlassBackdropState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -244,12 +253,50 @@ fun NowPlayingScreen(
     ) {
         // Full-bleed deeply blurred album artwork + extracted color ambient light scatter
         val blurScale = LocalBlurIntensity.current
-        LiquidGlassBackdrop(
-            artworkUri = song?.artworkUri,
-            isPlaying = playerState.isPlaying,
-            intensity = (1.32f * blurScale).coerceIn(0.30f, 1.85f)
-        )
+        // Artwork colour wash. It is also what the player's glass controls blur.
+        val playerGlass = rememberGlassBackdropState()
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .glassBackdropSource(playerGlass)
+        ) {
+            LiquidGlassBackdrop(
+                artworkUri = song?.artworkUri,
+                isPlaying = playerState.isPlaying,
+                intensity = (1.32f * blurScale).coerceIn(0.30f, 1.85f)
+            )
+            song?.artworkUri?.let { uri ->
+                // A tiny decode scaled up reads as a soft wash on every Android version.
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(uri)
+                        .size(32)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.60f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(48.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.20f),
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.78f)
+                            )
+                        )
+                    )
+            )
+        }
 
+        CompositionLocalProvider(LocalGlassBackdrop provides playerGlass) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -474,6 +521,7 @@ fun NowPlayingScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
+        }
         }
     }
 
@@ -1234,8 +1282,11 @@ private fun AppleMusicPlayerControlsBlock(
 
         // BOTTOM: Floating Glass Lyrics, Smart Audio Output & Queue Controls (+ quick DSP pill)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .novaGlass(shape = RoundedCornerShape(30.dp), tintAlpha = 0.38f)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LiquidGlassSurface(

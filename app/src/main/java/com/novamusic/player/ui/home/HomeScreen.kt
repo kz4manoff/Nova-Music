@@ -1,5 +1,8 @@
 package com.novamusic.player.ui.home
 
+import android.net.Uri
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.novamusic.player.ui.components.NovaAlertDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -120,18 +123,8 @@ fun HomeScreen(
         item {
             HomeFloatingHeader(
                 hasPendingUpdate = !availableUpdateVersion.isNullOrBlank(),
+                onOpenSearch = onOpenSearch,
                 onOpenSettings = onOpenSettings
-            )
-        }
-
-        // Frosted Glass Search Pill Launcher
-        item {
-            LiquidGlassSearchBar(
-                query = "",
-                onQueryChange = {},
-                placeholder = "Search songs, albums, artists...",
-                readOnlyOnClick = onOpenSearch,
-                modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
 
@@ -189,25 +182,24 @@ fun HomeScreen(
             }
         }
 
-        // Atmospheric Hero Deck
-        item {
-            HomeHeroStage(
-                totalSongs = state.allSongsCount,
-                albumsCount = state.albums.size,
-                artistsCount = state.artists.size,
-                playlistsCount = state.playlists.size,
-                currentSong = playerState.currentSong,
-                isPlaying = playerState.isPlaying,
+        // Music first: quick access tiles, then compact shuffle and library actions
+        item(key = "home_quick_access") {
+            HomeQuickAccess(
+                favorites = state.favoriteSongs,
+                recent = state.recentlyPlayed.take(3),
+                playlists = state.playlists.take(2),
                 highResArtwork = state.highResArtwork,
-                onShuffleAll = viewModel::shuffleAll,
-                onBrowseLibrary = onOpenLibrary,
-                onOpenNowPlaying = onOpenNowPlaying
+                onPlaySong = { song, queue -> viewModel.playSong(song, queue) },
+                onOpenPlaylist = onOpenPlaylist
             )
         }
 
-        // NOVA WRAPPED Interactive Stories Entry Card
-        item(key = "home_nova_wrapped_entry") {
-            NovaWrappedHomeCard(onClick = onOpenWrapped)
+        item(key = "home_actions") {
+            HomeActions(
+                totalSongs = state.allSongsCount,
+                onShuffleAll = viewModel::shuffleAll,
+                onBrowseLibrary = onOpenLibrary
+            )
         }
 
         if (state.allSongsCount == 0 && !state.isScanning) {
@@ -295,6 +287,10 @@ fun HomeScreen(
                     onArtistClick = { artist -> onOpenArtist(artist.name) }
                 )
             }
+        }
+
+        item(key = "home_nova_wrapped_entry") {
+            NovaWrappedHomeCard(onClick = onOpenWrapped)
         }
 
         item {
@@ -410,6 +406,7 @@ private fun NovaWrappedHomeCard(
 @Composable
 private fun HomeFloatingHeader(
     hasPendingUpdate: Boolean,
+    onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -462,9 +459,18 @@ private fun HomeFloatingHeader(
 
         Spacer(modifier = Modifier.width(10.dp))
 
+        LiquidGlassIconButton(
+            icon = Icons.Rounded.Search,
+            contentDescription = "Search songs, albums, artists",
+            size = 48.dp,
+            onClick = onOpenSearch
+        )
+
+        Spacer(modifier = Modifier.width(8.dp))
+
         LiquidGlassSurface(
-            modifier = Modifier.size(42.dp),
-            shape = RoundedCornerShape(15.dp),
+            modifier = Modifier.size(48.dp),
+            shape = CircleShape,
             highlighted = hasPendingUpdate,
             accentTint = NovaRedPrimary,
             elevation = 12.dp,
@@ -505,152 +511,148 @@ private fun HomeFloatingHeader(
     }
 }
 
-@Composable
-private fun HomeHeroStage(
-    totalSongs: Int,
-    albumsCount: Int,
-    artistsCount: Int,
-    playlistsCount: Int,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    highResArtwork: Boolean,
-    onShuffleAll: () -> Unit,
-    onBrowseLibrary: () -> Unit,
-    onOpenNowPlaying: () -> Unit
-) {
-    val accent = MaterialTheme.colorScheme.primary
-    val palette = LocalArtworkPalette.current
+private data class QuickTile(
+    val title: String,
+    val artworkUri: Uri?,
+    val icon: ImageVector,
+    val onClick: () -> Unit
+)
 
-    LiquidGlassSurface(
+@Composable
+private fun HomeQuickAccess(
+    favorites: List<Song>,
+    recent: List<Song>,
+    playlists: List<PlaylistWithSongs>,
+    highResArtwork: Boolean,
+    onPlaySong: (Song, List<Song>) -> Unit,
+    onOpenPlaylist: (Long) -> Unit
+) {
+    val tiles = buildList {
+        if (favorites.isNotEmpty()) {
+            add(QuickTile("Play favorites", null, Icons.Rounded.Favorite) {
+                onPlaySong(favorites.first(), favorites)
+            })
+        }
+        recent.forEach { song ->
+            add(QuickTile(song.title, song.artworkUri, Icons.Rounded.PlayArrow) {
+                onPlaySong(song, recent)
+            })
+        }
+        playlists.forEach { playlist ->
+            add(
+                QuickTile(
+                    playlist.name,
+                    playlist.songs.firstOrNull()?.artworkUri,
+                    Icons.Rounded.QueueMusic
+                ) { onOpenPlaylist(playlist.id) }
+            )
+        }
+    }
+    if (tiles.isEmpty()) return
+
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        tiles.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { tile ->
+                    LiquidGlassSurface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = tile.onClick
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (tile.artworkUri != null) {
+                                LiquidGlassArtwork(
+                                    artworkUri = tile.artworkUri,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(56.dp),
+                                    shape = RoundedCornerShape(0.dp),
+                                    shadowElevation = 0.dp,
+                                    highRes = highResArtwork
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(NovaRedPrimary, NovaRedSecondary)
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(tile.icon, contentDescription = null, tint = Color.White)
+                                }
+                            }
+                            Text(
+                                text = tile.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeActions(
+    totalSongs: Int,
+    onShuffleAll: () -> Unit,
+    onBrowseLibrary: () -> Unit
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(30.dp),
-        highlighted = currentSong != null,
-        accentTint = palette.primary,
-        elevation = 20.dp,
-        contentPadding = PaddingValues(20.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val reducedMotion = LocalReducedMotion.current
-        Column {
-            AnimatedContent(
-                targetState = currentSong,
-                transitionSpec = {
-                    if (reducedMotion) fadeIn(tween(80)) togetherWith fadeOut(tween(80))
-                    else fadeIn(tween(260, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(180))
-                },
-                contentKey = { it?.id ?: -1L },
-                label = "home_hero_stage"
-            ) { activeSong ->
-                if (activeSong != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenNowPlaying),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LiquidGlassArtwork(
-                            artworkUri = activeSong.artworkUri,
-                            contentDescription = activeSong.album,
-                            modifier = Modifier.size(66.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            shadowElevation = 18.dp,
-                            highRes = highResArtwork
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isPlaying) "NOW PLAYING" else "PAUSED",
-                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
-                                color = palette.glow
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = activeSong.title,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = activeSong.artist,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        AnimatedEqualizerBars(isPlaying = isPlaying, color = accent)
-                    }
-                } else {
-                    Column {
-                        Text(
-                            text = if (totalSongs > 0) "$totalSongs Offline Tracks Ready" else "Offline Audio Library",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "$albumsCount albums • $artistsCount artists • $playlistsCount playlists",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+        LiquidGlassButton(
+            onClick = onShuffleAll,
+            enabled = totalSongs > 0,
+            highlighted = true,
+            modifier = Modifier.weight(1f)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Rounded.Shuffle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Shuffle All",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
             }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                LiquidGlassButton(
-                    onClick = onShuffleAll,
-                    enabled = totalSongs > 0,
-                    highlighted = true,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.Shuffle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Shuffle All",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    }
-                }
-
-                LiquidGlassButton(
-                    onClick = onBrowseLibrary,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.LibraryMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Library ($totalSongs)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
+        }
+        LiquidGlassButton(
+            onClick = onBrowseLibrary,
+            modifier = Modifier.weight(1f)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Rounded.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Library ($totalSongs)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
             }
         }
     }
