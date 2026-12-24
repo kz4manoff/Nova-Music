@@ -927,8 +927,6 @@ fun LiquidGlassTabBar(
                 val capsuleWidth = (tabWidth - 6.dp).coerceAtLeast(44.dp)
                 val capsuleWidthPx = with(density) { capsuleWidth.toPx() }
                 val capsuleShape = RoundedCornerShape(50)
-                val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                val capsuleBlurPx = with(density) { 14.dp.toPx() }
 
                 val isDragging = dragSlot != null
                 val travelDelta = if (reducedMotion || animStyle == PlayerAnimationStyle.MINIMAL) {
@@ -971,17 +969,10 @@ fun LiquidGlassTabBar(
                             )
                         )
                 ) {
-                    // Internal frosted blur diffusion & subtle red/pink ambient glow
+                    // Soft red glow and reflection inside the active-tab lens
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .graphicsLayer {
-                                if (supportsHardwareBlur) {
-                                    renderEffect = RenderEffect
-                                        .createBlurEffect(capsuleBlurPx, capsuleBlurPx, Shader.TileMode.CLAMP)
-                                        .asComposeRenderEffect()
-                                }
-                            }
                             .drawBehind {
                                 drawCircle(
                                     brush = Brush.radialGradient(
