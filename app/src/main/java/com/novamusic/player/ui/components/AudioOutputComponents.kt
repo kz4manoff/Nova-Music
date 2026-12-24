@@ -217,7 +217,7 @@ fun AudioDeviceEventPopup(
                                         Text(
                                             text = "${event.batteryPercent}%",
                                             style = NovaMonoTelemetry.copy(
-                                                fontSize = 10.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
                                             ),
                                             color = accent
@@ -652,7 +652,7 @@ private fun AudioOutputDeviceRow(
                         ) {
                             Text(
                                 text = "${device.batteryPercent}%",
-                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = if (device.isActive) accent else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

@@ -255,7 +255,7 @@ fun SongListItem(
                         Text(
                             text = ext,
                             style = NovaMonoTelemetry.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = accent,
@@ -369,7 +369,7 @@ fun NovaSheetSectionLabel(
     Text(
         text = text.uppercase(),
         style = NovaMonoTelemetry.copy(
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.0.sp
         ),
@@ -611,7 +611,7 @@ fun SongOptionsBottomSheet(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "${song.fileExtension.ifBlank { "AUDIO" }} • ${FormatUtils.formatDuration(song.durationMs)}",
-                            style = NovaMonoTelemetry.copy(fontSize = 10.5.sp),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                             color = accent,
                             maxLines = 1
                         )
@@ -721,9 +721,8 @@ fun TrackInfoDialog(
     fileInfo: AudioFileInfo?,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    NovaAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalNovaColors.current.elevatedSurface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Album, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -785,9 +784,8 @@ fun AddToPlaylistDialog(
 ) {
     var newName by remember { mutableStateOf("") }
 
-    AlertDialog(
+    NovaAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalNovaColors.current.elevatedSurface,
         title = { Text("Add to Playlist", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -886,9 +884,8 @@ fun SleepTimerDialog(
 ) {
     var customMinutes by remember { mutableStateOf("") }
 
-    AlertDialog(
+    NovaAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalNovaColors.current.elevatedSurface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)

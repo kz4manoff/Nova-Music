@@ -111,6 +111,7 @@ fun NovaUpdateDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        GlassWindowBlur()
         LiquidGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +168,7 @@ fun NovaUpdateDialog(
                 Text(
                     text = "NOVA MUSIC",
                     style = NovaMonoTelemetry.copy(
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.4.sp
                     ),
@@ -192,7 +193,7 @@ fun NovaUpdateDialog(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Installed v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  →  v${state.config.latestVersion} (${state.config.versionCode})",
-                            style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
@@ -634,7 +635,7 @@ private fun UpdateBadgePill(
     ) {
         Text(
             text = label,
-            style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
             color = accent
         )
     }
@@ -656,7 +657,7 @@ private fun ReleaseNotesGlassBox(
     ) {
         Text(
             text = "RELEASE NOTES",
-            style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(6.dp))

@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.home
 
+import com.novamusic.player.ui.components.NovaAlertDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -368,7 +369,7 @@ private fun NovaWrappedHomeCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "LISTENING INSIGHTS",
-                    style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                    style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                     color = accent
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -454,7 +455,7 @@ private fun HomeFloatingHeader(
             )
             Text(
                 text = "NOVA MUSIC • HI-RES AUDIO",
-                style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = accent
             )
         }
@@ -560,7 +561,7 @@ private fun HomeHeroStage(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isPlaying) "NOW PLAYING" else "PAUSED",
-                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = palette.glow
                             )
                             Spacer(modifier = Modifier.height(2.dp))
@@ -842,7 +843,7 @@ private fun HorizontalAlbumsSection(
                             ) {
                                 Text(
                                     text = album.year.toString(),
-                                    style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                    style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                     color = Color.White
                                 )
                             }
@@ -1048,9 +1049,8 @@ private fun CreatePlaylistPromptDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    AlertDialog(
+    NovaAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalNovaColors.current.elevatedSurface,
         title = { Text("New Playlist", style = MaterialTheme.typography.titleLarge) },
         text = {
             OutlinedTextField(

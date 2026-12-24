@@ -659,7 +659,7 @@ private fun ContactDeveloperRow(
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = subtitle,
-                style = NovaMonoTelemetry.copy(fontSize = 11.5.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

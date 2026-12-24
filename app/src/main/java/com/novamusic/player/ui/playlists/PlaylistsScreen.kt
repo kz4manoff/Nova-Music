@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.playlists
 
+import com.novamusic.player.ui.components.NovaAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -163,7 +164,7 @@ fun PlaylistsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "SMART COLLECTION",
-                                style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = accent
                             )
                             Spacer(modifier = Modifier.height(3.dp))
@@ -586,9 +587,8 @@ fun PlaylistDetailScreen(
         val available = allSongs.filter { it.id !in existingIds }
         val selectedIds = remember { mutableStateListOf<Long>() }
 
-        AlertDialog(
+        NovaAlertDialog(
             onDismissRequest = { showAddSongsDialog = false },
-            containerColor = novaColors.elevatedSurface,
             title = { Text("Add Songs to ${playlist.name}") },
             text = {
                 LazyColumn(
@@ -658,9 +658,8 @@ private fun PlaylistNameDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    AlertDialog(
+    NovaAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalNovaColors.current.elevatedSurface,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             OutlinedTextField(

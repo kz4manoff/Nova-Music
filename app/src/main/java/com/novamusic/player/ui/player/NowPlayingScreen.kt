@@ -297,7 +297,7 @@ fun NowPlayingScreen(
                     Text(
                         text = "PLAYING FROM",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 1.1.sp
                         ),
@@ -883,7 +883,7 @@ private fun ArtworkShowcase(
                             ) {
                                 Text(
                                     text = song.fileExtension,
-                                    style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                    style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                     color = palette.glow
                                 )
                             }
@@ -1117,7 +1117,7 @@ private fun AppleMusicPlayerControlsBlock(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (playerState.isReconnecting) "RECONNECTING" else "FINDING STREAM",
-                                    style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                                    style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                     color = palette.glow.copy(alpha = 0.9f),
                                     maxLines = 1
                                 )
@@ -1126,7 +1126,7 @@ private fun AppleMusicPlayerControlsBlock(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = qualityBadge,
-                                style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = palette.glow.copy(alpha = 0.9f),
                                 maxLines = 1
                             )

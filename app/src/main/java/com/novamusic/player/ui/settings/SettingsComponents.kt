@@ -1,5 +1,6 @@
 package com.novamusic.player.ui.settings
 
+import com.novamusic.player.ui.components.GlassWindowBlur
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
@@ -173,7 +174,7 @@ fun NovaGlassProfileCard(
                     ) {
                         Text(
                             text = "v${BuildConfig.VERSION_NAME}",
-                            style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                             color = accent
                         )
                     }
@@ -299,7 +300,7 @@ fun NovaSectionHeader(
         Text(
             text = title.uppercase(),
             style = NovaMonoTelemetry.copy(
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.05.sp
             ),
@@ -309,7 +310,7 @@ fun NovaSectionHeader(
         if (!trailingBadge.isNullOrBlank()) {
             Text(
                 text = trailingBadge,
-                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                 color = accent.copy(alpha = 0.88f)
             )
         }
@@ -793,7 +794,7 @@ fun <T> NovaSegmentedGlassBar(
                         text = label,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 11.5.sp
+                            fontSize = 12.sp
                         ),
                         color = textColor,
                         maxLines = 1,
@@ -859,7 +860,7 @@ fun NovaGlassSliderRow(
             ) {
                 Text(
                     text = valueLabel,
-                    style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                     color = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -995,6 +996,7 @@ fun NovaGlassSelectionDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        GlassWindowBlur()
         LiquidGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1141,7 +1143,7 @@ fun NovaInfoRow(
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = value,
-            style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+            style = NovaMonoTelemetry.copy(fontSize = 12.sp),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End
         )

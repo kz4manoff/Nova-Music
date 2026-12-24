@@ -143,7 +143,7 @@ fun PlaybackSettingsPage(
                                 )
                                 Text(
                                     text = "${settings.crossfadeSeconds}s",
-                                    style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -223,7 +223,7 @@ fun PlaybackSettingsPage(
                                     )
                                     Text(
                                         text = settings.smartSilenceSensitivity.label,
-                                        style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                        style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
@@ -416,7 +416,7 @@ fun AudioEqualizerSettingsPage(
                         )
                         Text(
                             text = eqState.activePresetName,
-                            style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                             color = accent
                         )
                     }
@@ -562,7 +562,7 @@ fun AudioEqualizerSettingsPage(
                                 ) {
                                     Text(
                                         text = band.label,
-                                        style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                        style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.width(50.dp)
                                     )
@@ -580,7 +580,7 @@ fun AudioEqualizerSettingsPage(
                                     )
                                     Text(
                                         text = String.format(Locale.US, "%+.1f dB", band.levelMillibels / 100f),
-                                        style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                        style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                         color = accent,
                                         textAlign = TextAlign.End,
                                         modifier = Modifier.width(54.dp)
@@ -685,7 +685,7 @@ fun AudioEqualizerSettingsPage(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (eqState.audioSessionId > 0) "SES #${eqState.audioSessionId}" else "IDLE",
-                            style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                             color = if (eqState.isEnabled && eqState.audioSessionId > 0) accent else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

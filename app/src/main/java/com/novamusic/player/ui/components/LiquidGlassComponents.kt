@@ -1,7 +1,5 @@
 package com.novamusic.player.ui.components
 
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -88,6 +86,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -113,7 +112,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -403,138 +401,47 @@ fun LiquidGlassSurface(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val novaColors = LocalNovaColors.current
-    val palette = LocalArtworkPalette.current
-    val accent = accentTint ?: palette.primary
-    val isLight = novaColors.isLight
-    val api31Boost = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 1f else 1.15f
-
-    var rootPos by remember { mutableFloatStateOf(0f) }
-    var rootX by remember { mutableFloatStateOf(0f) }
-
+    val accent = accentTint ?: MaterialTheme.colorScheme.primary
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 0.968f else 1f,
+        targetValue = if (onClick != null && isPressed) 0.97f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "lg_surface_scale"
     )
-
-    val topLayerAlpha = (if (isLight) 0.80f else 0.14f) * glassOpacity * api31Boost
-    val midLayerAlpha = (if (isLight) 0.62f else 0.08f) * glassOpacity * api31Boost
-
-    val baseBrush = if (opaqueSurface) {
-        val solidBase = lerp(
-            novaColors.elevatedSurface,
-            palette.deepTint,
-            if (isLight) 0.04f else 0.16f
-        ).copy(alpha = 0.98f)
-        val topTint = if (highlighted) {
-            lerp(solidBase, accent, if (isLight) 0.10f else 0.14f)
-        } else {
-            lerp(solidBase, Color.White, if (isLight) 0.45f else 0.06f)
-        }
-        val bottomTint = lerp(solidBase, Color.Black, 0.22f)
-        Brush.verticalGradient(colors = listOf(topTint, solidBase, bottomTint))
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                if (highlighted) lerp(Color.White, accent, 0.24f).copy(alpha = (topLayerAlpha + 0.08f).coerceAtMost(0.96f))
-                else Color.White.copy(alpha = topLayerAlpha.coerceAtMost(0.95f)),
-                if (highlighted) accent.copy(alpha = (midLayerAlpha + 0.10f).coerceAtMost(0.88f))
-                else lerp(novaColors.glassSurface, palette.deepTint, if (isLight) 0.06f else 0.35f)
-                    .copy(alpha = (if (isLight) 0.66f else 0.36f * glassOpacity).coerceAtMost(0.94f)),
-                lerp(novaColors.glassSurface, Color.Black, if (isLight) 0.03f else 0.40f)
-                    .copy(alpha = (if (isLight) 0.74f else 0.44f * glassOpacity).coerceAtMost(0.95f))
-            )
-        )
+    val windowBlur = rememberWindowBlurAvailable()
+    val fill = when {
+        opaqueSurface -> Color(0xFF17171A).copy(alpha = if (windowBlur) 0.72f else 0.98f)
+        highlighted -> lerp(Color(0xFF141416), accent, 0.14f).copy(alpha = 0.94f)
+        else -> Color(0xFF141416).copy(alpha = (0.88f * glassOpacity).coerceIn(0f, 1f))
     }
-
-    val rimTop = if (highlighted) lerp(Color.White, accent, 0.35f).copy(alpha = 0.62f) else novaColors.glassBorderTop
-    val rimBottom = if (highlighted) accent.copy(alpha = 0.26f) else novaColors.glassBorderBottom
-
-    val rimBrush = Brush.linearGradient(
-        colors = listOf(
-            rimTop,
-            if (isLight) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.08f),
-            rimBottom
-        )
-    )
-
-    val clickableMod = if (onClick != null) {
-        Modifier.clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick
-        )
-    } else {
-        Modifier
+    val rim = when {
+        opaqueSurface -> Color.White.copy(alpha = 0.18f)
+        highlighted -> accent.copy(alpha = 0.30f)
+        else -> Color.White.copy(alpha = 0.06f)
     }
 
     Box(
         modifier = modifier
-            .onGloballyPositioned { coords ->
-                val pos = coords.positionInRoot()
-                rootPos = pos.y
-                rootX = pos.x
-            }
             .scale(pressScale)
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                ambientColor = if (highlighted) palette.glow.copy(alpha = 0.55f) else novaColors.glassShadow,
-                spotColor = if (highlighted) accent.copy(alpha = 0.65f) else novaColors.glassShadow
-            )
+            .shadow(elevation = if (opaqueSurface) elevation else 0.dp, shape = shape)
             .clip(shape)
-            .background(baseBrush)
-            .drawWithContent {
-                drawContent()
-
-                // Position-reactive diagonal specular refraction catchlight
-                val shiftPhase = ((rootPos + rootX) * 0.0008f) % 1f
-                val specularStart = Offset(size.width * (0.05f + shiftPhase * 0.25f), 0f)
-                val specularEnd = Offset(size.width * (0.72f + shiftPhase * 0.18f), size.height * 0.78f)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isLight) 0.34f else 0.13f),
-                            Color.White.copy(alpha = if (isLight) 0.10f else 0.03f),
-                            Color.Transparent
-                        ),
-                        start = specularStart,
-                        end = specularEnd
+            .background(fill)
+            .border(width = 1.dp, color = rim, shape = shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
                     )
-                )
-
-                // Soft upper internal lip highlight
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            novaColors.innerShadowTop,
-                            Color.Transparent
-                        ),
-                        startY = 0f,
-                        endY = (size.height * 0.14f).coerceAtMost(28f)
-                    )
-                )
-
-                // Soft lower internal depth shadow
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            novaColors.innerShadowBottom.copy(alpha = novaColors.innerShadowBottom.alpha * 0.65f)
-                        ),
-                        startY = (size.height * 0.80f).coerceAtLeast(size.height - 32f),
-                        endY = size.height
-                    )
-                )
-            }
-            .border(width = 0.75.dp, brush = rimBrush, shape = shape)
-            .then(clickableMod)
+                } else {
+                    Modifier
+                }
+            )
             .padding(contentPadding),
         content = content
     )
@@ -720,13 +627,10 @@ fun LiquidGlassIconButton(
         )
     )
 
-    Box(
-        modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+    val surfaceModifier = if (LocalGlassBackdrop.current != null && !active) {
+        Modifier.novaGlass(shape = CircleShape, tintAlpha = 0.36f, elevation = 8.dp)
+    } else {
+        Modifier
             .shadow(
                 elevation = if (active) 12.dp else 6.dp,
                 shape = CircleShape,
@@ -736,6 +640,16 @@ fun LiquidGlassIconButton(
             .clip(CircleShape)
             .background(bgBrush)
             .border(0.75.dp, borderBrush, CircleShape)
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(surfaceModifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -845,100 +759,26 @@ private fun FloatingFrostedGlassContainer(
         label = "fg_glass_scale"
     )
 
-    val glassFill = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xE31C1C1C),
-            Color(0xEB151515),
-            Color(0xF50E0E0E)
-        )
-    )
-
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.24f),
-            NovaBorderSubtle,
-            NovaRedPrimary.copy(alpha = 0.26f)
-        )
-    )
-
-    val clickableModifier = if (onClick != null) {
-        Modifier.clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick
-        )
-    } else {
-        Modifier
-    }
-
     Box(
         modifier = modifier
             .scale(pressScale)
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.72f),
-                spotColor = NovaRedSecondary.copy(alpha = 0.28f)
-            )
-            .clip(shape)
-            .background(glassFill)
-            .then(clickableModifier)
-    ) {
-        // Subtle lightweight crimson & specular reflection layer
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                NovaRedPrimary.copy(alpha = 0.12f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.16f, size.height * 0.14f),
-                            radius = size.width * 0.52f
-                        ),
-                        radius = size.width * 0.52f,
-                        center = Offset(size.width * 0.16f, size.height * 0.14f)
+            .novaGlass(shape = shape, elevation = elevation)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
                     )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                NovaRedSecondary.copy(alpha = 0.14f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.85f, size.height * 0.86f),
-                            radius = size.width * 0.48f
-                        ),
-                        radius = size.width * 0.48f,
-                        center = Offset(size.width * 0.85f, size.height * 0.86f)
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.11f),
-                                Color.White.copy(alpha = 0.025f),
-                                Color.Transparent
-                            ),
-                            startY = 0f,
-                            endY = size.height * 0.48f
-                        )
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.28f)
-                            ),
-                            startY = size.height * 0.68f,
-                            endY = size.height
-                        )
-                    )
+                } else {
+                    Modifier
                 }
-                .border(width = 0.85.dp, brush = borderBrush, shape = shape)
-        )
-
-        content()
+            )
+    ) {
+        // No glass on glass: children use their plain translucent style.
+        CompositionLocalProvider(LocalGlassBackdrop provides null) {
+            content()
+        }
     }
 }
 
@@ -955,146 +795,28 @@ private fun AppleLiquidGlassNavBarContainer(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val blurRadiusPx = with(LocalDensity.current) { 22.dp.toPx() }
-
-    val glassBase = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xA6161616),
-            Color(0xBC0C0C0C),
-            Color(0xD2060606)
-        )
-    )
-
-    val rimBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.42f),
-            Color.White.copy(alpha = 0.14f),
-            NovaRedGlow.copy(alpha = 0.24f),
-            Color.White.copy(alpha = 0.20f)
-        )
-    )
-
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = 24.dp,
-                shape = shape,
-                ambientColor = NovaRedPrimary.copy(alpha = 0.28f),
-                spotColor = Color.Black.copy(alpha = 0.88f)
-            )
-            .clip(shape)
-            .background(glassBase)
-    ) {
-        // Controlled frosted internal glass refraction & reactive ambient crimson lighting
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    if (supportsHardwareBlur) {
-                        renderEffect = RenderEffect
-                            .createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
-                            .asComposeRenderEffect()
-                    }
-                }
-                .drawBehind {
-                    val f = activeSlotFraction().coerceIn(0f, 1f)
-                    val activeCenterX = size.width * f
-
-                    // Subtle crimson refraction pool drifting smoothly beneath the active glass circle
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                NovaRedPrimary.copy(alpha = if (supportsHardwareBlur) 0.24f else 0.16f),
-                                NovaRedSecondary.copy(alpha = if (supportsHardwareBlur) 0.12f else 0.08f),
-                                Color.Transparent
-                            ),
-                            center = Offset(activeCenterX, size.height * 0.56f),
-                            radius = size.height * 1.65f
-                        ),
-                        radius = size.height * 1.65f,
-                        center = Offset(activeCenterX, size.height * 0.56f)
-                    )
-
-                    // Subtle cool-white & crimson opposing ambient depth across bar edges
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = if (supportsHardwareBlur) 0.10f else 0.06f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.16f, size.height * 0.10f),
-                            radius = size.width * 0.38f
-                        ),
-                        radius = size.width * 0.38f,
-                        center = Offset(size.width * 0.16f, size.height * 0.10f)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                NovaRedMist.copy(alpha = if (supportsHardwareBlur) 0.22f else 0.14f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.86f, size.height * 0.88f),
-                            radius = size.width * 0.42f
-                        ),
-                        radius = size.width * 0.42f,
-                        center = Offset(size.width * 0.86f, size.height * 0.88f)
-                    )
-                }
-        )
-
-        // Crisp convex optical specular reflections, glass thickness bevel, and semi-transparent border
+    Box(modifier = modifier.novaGlass(shape = shape, elevation = 24.dp)) {
+        // Restrained red glow that follows the active tab.
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .drawBehind {
                     val f = activeSlotFraction().coerceIn(0f, 1f)
-
-                    // Top convex Liquid Glass catchlight
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                Color.White.copy(alpha = 0.055f),
-                                Color.Transparent
-                            ),
-                            startY = 0f,
-                            endY = size.height * 0.38f
-                        )
-                    )
-
-                    // Subtle traveling glossy refraction sheen linked to active orb motion
-                    val sweepCenterX = size.width * (0.20f + 0.60f * f)
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.06f),
-                                Color.Transparent
-                            ),
-                            start = Offset(sweepCenterX - size.width * 0.28f, 0f),
-                            end = Offset(sweepCenterX + size.width * 0.28f, size.height)
-                        )
-                    )
-
-                    // Bottom inner glass shadow & subtle crimson bounce reflection
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                NovaRedPrimary.copy(alpha = 0.07f),
-                                Color.Black.copy(alpha = 0.36f)
-                            ),
-                            startY = size.height * 0.60f,
-                            endY = size.height
-                        )
+                    val center = Offset(size.width * f, size.height * 0.6f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(NovaRedPrimary.copy(alpha = 0.22f), Color.Transparent),
+                            center = center,
+                            radius = size.height * 1.3f
+                        ),
+                        radius = size.height * 1.3f,
+                        center = center
                     )
                 }
-                .border(width = 0.9.dp, brush = rimBorder, shape = shape)
         )
-
-        content()
+        CompositionLocalProvider(LocalGlassBackdrop provides null) {
+            content()
+        }
     }
 }
 
@@ -2155,8 +1877,10 @@ fun LiquidGlassSheet(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalArtworkPalette.current
-    val containerTint = lerp(Color(0xFA101010), palette.deepTint, 0.24f)
-    val scrimTint = Color.Black.copy(alpha = 0.68f)
+    val windowBlur = rememberWindowBlurAvailable()
+    val containerTint = lerp(Color(0xFF141416), palette.deepTint, 0.24f)
+        .copy(alpha = if (windowBlur) 0.72f else 0.98f)
+    val scrimTint = Color.Black.copy(alpha = if (windowBlur) 0.40f else 0.68f)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -2174,9 +1898,11 @@ fun LiquidGlassSheet(
                     .background(Color.White.copy(alpha = 0.34f))
             )
         },
-        modifier = modifier,
-        content = content
-    )
+        modifier = modifier
+    ) {
+        GlassWindowBlur()
+        content()
+    }
 }
 
 /**

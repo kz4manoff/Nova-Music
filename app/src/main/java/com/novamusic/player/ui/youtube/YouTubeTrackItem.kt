@@ -69,7 +69,7 @@ fun YouTubeSourceBadge(modifier: Modifier = Modifier) {
         Text(
             text = "YOUTUBE",
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.7.sp
             ),
@@ -128,7 +128,7 @@ fun YouTubeTrackItem(
                     Text(
                         text = item.durationFormatted,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = Color.White,
@@ -160,7 +160,7 @@ fun YouTubeTrackItem(
                         item.viewCountLabel.takeIf { it.isNotBlank() },
                         item.publishedDateLabel.takeIf { it.isNotBlank() }
                     ).joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -338,7 +338,7 @@ fun YouTubeVideoCard(
                         Text(
                             text = item.durationFormatted,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = Color.White
@@ -365,7 +365,7 @@ fun YouTubeVideoCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = item.channelTitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

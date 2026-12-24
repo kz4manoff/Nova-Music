@@ -128,7 +128,7 @@ fun DiscoverSourceBadge(
         Text(
             text = DiscoverJsonHelper.providerDisplayLabel(normalized),
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 8.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.6.sp
             ),
@@ -515,7 +515,7 @@ fun DiscoverHeroBanner(
                             track.licenseLabel?.let { append(" • $it") }
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.9.sp
                         ),

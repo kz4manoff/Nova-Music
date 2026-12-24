@@ -188,7 +188,7 @@ fun PlayerOptionsBottomSheet(
                             }
                             Text(
                                 text = metaSummary,
-                                style = NovaMonoTelemetry.copy(fontSize = 10.5.sp),
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp),
                                 color = accent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -366,7 +366,7 @@ fun PlayerOptionsBottomSheet(
                     NovaSheetSectionLabel("Artwork Presentation")
                     Text(
                         text = artworkStyle.label,
-                        style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = accent,
                         modifier = Modifier.padding(end = 6.dp)
                     )
