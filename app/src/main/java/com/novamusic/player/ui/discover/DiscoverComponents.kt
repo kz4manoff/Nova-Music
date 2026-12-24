@@ -646,8 +646,6 @@ fun DiscoverTrackRow(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val hapticEnabled = LocalHapticEnabled.current
     var showOptionsSheet by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -658,27 +656,27 @@ fun DiscoverTrackRow(
     val originalSourceUrl = remember(track.sourceUrl, track.licenseUrl) { track.resolveOriginalSourceUrl() }
     val isMetadataOnly = !track.canStream && !isOffline
 
-    Row(
+    LiquidGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    if (isMetadataOnly && originalSourceUrl != null) {
-                        openSafeExternalUrl(context, originalSourceUrl)
-                    } else {
-                        onPlay()
-                    }
-                },
-                onLongClick = {
-                    if (hapticEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                    showOptionsSheet = true
-                }
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 12.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(20.dp),
+        elevation = 0.dp,
+        glassOpacity = 0.72f,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        onClick = {
+            if (isMetadataOnly && originalSourceUrl != null) {
+                openSafeExternalUrl(context, originalSourceUrl)
+            } else {
+                onPlay()
+            }
+        },
+        onLongClick = { showOptionsSheet = true }
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         DiscoverArtwork(
             url = track.artworkUrl,
             contentDescription = track.title,
@@ -807,6 +805,7 @@ fun DiscoverTrackRow(
                     )
                 }
             }
+        }
         }
     }
 

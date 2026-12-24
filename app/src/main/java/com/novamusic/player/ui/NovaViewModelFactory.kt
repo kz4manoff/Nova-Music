@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.novamusic.player.AppContainer
 import com.novamusic.player.ui.discover.DiscoverViewModel
+import com.novamusic.player.ui.effects.AudioEffectsViewModel
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
 import com.novamusic.player.ui.home.HomeViewModel
 import com.novamusic.player.ui.library.LibraryViewModel
@@ -36,6 +37,9 @@ class NovaViewModelFactory(
             }
             modelClass.isAssignableFrom(EqualizerViewModel::class.java) -> {
                 EqualizerViewModel(container.equalizerManager, container.musicRepository) as T
+            }
+            modelClass.isAssignableFrom(AudioEffectsViewModel::class.java) -> {
+                AudioEffectsViewModel(container.audioEffectsManager, container.audioPlayerManager) as T
             }
             modelClass.isAssignableFrom(PlaylistsViewModel::class.java) -> {
                 PlaylistsViewModel(container.musicRepository, container.audioPlayerManager) as T

@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,6 +63,7 @@ import com.novamusic.player.data.youtube.YouTubeVideoItem
 import com.novamusic.player.ui.components.DeleteTrackConfirmDialog
 import com.novamusic.player.ui.components.LiquidGlassCard
 import com.novamusic.player.ui.components.LiquidGlassSheet
+import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LocalHapticEnabled
 import com.novamusic.player.ui.components.NovaSheetActionRow
 import com.novamusic.player.ui.components.NovaSheetDivider
@@ -112,27 +114,25 @@ fun YouTubeTrackItem(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val hapticEnabled = LocalHapticEnabled.current
     var showOptionsSheet by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    Row(
+    LiquidGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = onPlay,
-                onLongClick = {
-                    if (hapticEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                    showOptionsSheet = true
-                }
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 12.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(20.dp),
+        elevation = 0.dp,
+        glassOpacity = 0.72f,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        onClick = onPlay,
+        onLongClick = { showOptionsSheet = true }
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Box(
             modifier = Modifier
                 .width(88.dp)
@@ -205,6 +205,7 @@ fun YouTubeTrackItem(
                 tint = Color(0xFFFF3B5C),
                 modifier = Modifier.size(22.dp)
             )
+        }
         }
     }
 
@@ -490,7 +491,6 @@ fun YouTubeVideoCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val novaColors = LocalNovaColors.current
     var showOptionsSheet by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -501,6 +501,7 @@ fun YouTubeVideoCard(
         modifier = modifier
             .width(220.dp),
         shape = RoundedCornerShape(18.dp),
+        elevation = 0.dp,
         onClick = onPlay,
         onLongClick = if (hasLongPressMenu) ({ showOptionsSheet = true }) else null
     ) {
@@ -509,6 +510,7 @@ fun YouTubeVideoCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(124.dp)
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
             ) {
                 DiscoverArtwork(
                     url = item.thumbnailUrl,
@@ -553,10 +555,6 @@ fun YouTubeVideoCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        if (novaColors.isLight) Color.White.copy(alpha = 0.6f)
-                        else Color.White.copy(alpha = 0.03f)
-                    )
                     .padding(10.dp)
             ) {
                 Text(

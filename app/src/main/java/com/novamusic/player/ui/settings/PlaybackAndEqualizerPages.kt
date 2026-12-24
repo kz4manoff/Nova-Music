@@ -361,6 +361,7 @@ fun AudioEqualizerSettingsPage(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onOpenFullEqualizer: () -> Unit,
+    onOpenAudioEffects: () -> Unit = {},
     onOpenAudioOutput: () -> Unit,
     bottomContentPadding: Dp
 ) {
@@ -651,6 +652,14 @@ fun AudioEqualizerSettingsPage(
                         title = "Open Full Equalizer Studio",
                         subtitle = "Manage custom saved presets & dedicated console",
                         onClick = onOpenFullEqualizer
+                    )
+                    NovaSettingsDivider()
+                    NovaActionSettingRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Audio Effects Pro",
+                        subtitle = "Reverb Pro, Spatial Audio Pro & per-track Fade In / Out",
+                        trailingText = "Studio",
+                        onClick = onOpenAudioEffects
                     )
                 }
             }

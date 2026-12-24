@@ -1370,8 +1370,8 @@ private fun QueueBottomSheet(
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(18.dp),
                         highlighted = isActive,
-                        elevation = if (isActive) 10.dp else 0.dp,
-                        glassOpacity = if (isActive) 1f else 0.55f,
+                        elevation = 0.dp,
+                        glassOpacity = if (isActive) 1f else 0.72f,
                         onClick = { onJumpToIndex(index) }
                     ) {
                         Row(
@@ -1392,7 +1392,7 @@ private fun QueueBottomSheet(
                                     contentDescription = track.album,
                                     modifier = Modifier.size(44.dp),
                                     shape = RoundedCornerShape(11.dp),
-                                    shadowElevation = 8.dp
+                                    shadowElevation = 0.dp
                                 )
                                 if (isActive) {
                                     Box(

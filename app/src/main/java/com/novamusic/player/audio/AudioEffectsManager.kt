@@ -1,0 +1,292 @@
+package com.novamusic.player.audio
+
+import com.novamusic.player.data.preferences.PreferencesRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Central manager owning NOVA MUSIC's real-time Audio Effects state (Reverb Pro, Spatial Audio Pro,
+ * Global & Per-Track Fade In/Out), honest Premium entitlement state, DataStore persistence,
+ * and active [NovaAudioEffectsProcessor] instances (primary + standby decks).
+ */
+class AudioEffectsManager(
+    private val preferencesRepository: PreferencesRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val processors = CopyOnWriteArrayList<NovaAudioEffectsProcessor>()
+
+    @Volatile
+    private var primaryProcessor: NovaAudioEffectsProcessor? = null
+
+    private val _state = MutableStateFlow(AudioEffectsState())
+    val state: StateFlow<AudioEffectsState> = _state.asStateFlow()
+
+    init {
+        scope.launch {
+            val saved = runCatching { preferencesRepository.getAudioEffectsPersistenceStateOnce() }.getOrNull()
+            if (saved != null) {
+                val hydrated = _state.value.copy(
+                    reverb = saved.reverb.normalized(),
+                    spatial = saved.spatial.normalized(),
+                    globalFade = saved.globalFade.normalized(),
+                    trackFadeOverrides = saved.trackFadeOverrides,
+                    isPremiumUnlocked = saved.premiumPreviewUnlocked
+                )
+                _state.value = hydrated
+                pushSettingsToProcessors(hydrated)
+            }
+        }
+    }
+
+    fun registerProcessor(processor: NovaAudioEffectsProcessor, isPrimary: Boolean) {
+        if (!processors.contains(processor)) {
+            processors.add(processor)
+        }
+        if (isPrimary) {
+            primaryProcessor = processor
+        }
+        val s = _state.value
+        processor.updateSettings(
+            reverb = s.reverb,
+            spatial = s.spatial,
+            effectsLicensed = s.isPremiumUnlocked
+        )
+        _state.value = s.copy(hasActiveProcessor = processors.isNotEmpty())
+    }
+
+    fun markPrimaryProcessor(processor: NovaAudioEffectsProcessor) {
+        if (!processors.contains(processor)) {
+            processors.add(processor)
+        }
+        primaryProcessor = processor
+        val s = _state.value
+        processor.updateSettings(
+            reverb = s.reverb,
+            spatial = s.spatial,
+            effectsLicensed = s.isPremiumUnlocked
+        )
+        _state.value = s.copy(hasActiveProcessor = true)
+    }
+
+    fun unregisterProcessor(processor: NovaAudioEffectsProcessor) {
+        processors.remove(processor)
+        if (primaryProcessor === processor) {
+            primaryProcessor = processors.firstOrNull()
+        }
+        _state.value = _state.value.copy(hasActiveProcessor = processors.isNotEmpty())
+    }
+
+    fun readLiveLevels(): AudioLevelsSnapshot {
+        val active = primaryProcessor ?: processors.firstOrNull() ?: return AudioLevelsSnapshot()
+        return active.getLiveLevels()
+    }
+
+    // ---------------- Reverb Pro ----------------
+
+    fun setReverbEnabled(enabled: Boolean): Boolean {
+        if (enabled && !_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(enabled = enabled))
+        return true
+    }
+
+    fun selectReverbPreset(preset: ReverbPreset): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(ReverbConfig.fromPreset(preset, enabled = true))
+        return true
+    }
+
+    fun setReverbIntensity(intensity: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(intensity = intensity))
+        return true
+    }
+
+    fun setReverbRoomSize(roomSize: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(roomSize = roomSize))
+        return true
+    }
+
+    fun setReverbDecayTime(decayTimeSec: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(decayTimeSec = decayTimeSec))
+        return true
+    }
+
+    fun setReverbWetDryMix(wetDryMix: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(wetDryMix = wetDryMix))
+        return true
+    }
+
+    private fun updateReverb(config: ReverbConfig) {
+        val normalized = config.normalized()
+        val updated = _state.value.copy(reverb = normalized)
+        _state.value = updated
+        pushSettingsToProcessors(updated)
+        scope.launch { preferencesRepository.saveReverbConfig(normalized) }
+    }
+
+    // ---------------- Spatial Audio Pro ----------------
+
+    fun setSpatialEnabled(enabled: Boolean): Boolean {
+        if (enabled && !_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(enabled = enabled))
+        return true
+    }
+
+    fun selectSpatialPreset(preset: SpatialPreset): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(SpatialConfig.fromPreset(preset, enabled = true))
+        return true
+    }
+
+    fun setStereoWidening3D(enabled: Boolean): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(stereoWidening3D = enabled, preset = SpatialPreset.CUSTOM))
+        return true
+    }
+
+    fun setVirtualSurround(enabled: Boolean): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(virtualSurround = enabled, preset = SpatialPreset.CUSTOM))
+        return true
+    }
+
+    fun setStereoWidth(width: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(stereoWidth = width, preset = SpatialPreset.CUSTOM))
+        return true
+    }
+
+    fun setSpatialDepth(depth: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(depth = depth, preset = SpatialPreset.CUSTOM))
+        return true
+    }
+
+    fun setSpatialBalance(balance: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(balance = balance))
+        return true
+    }
+
+    fun setSpatialIntensity(intensity: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateSpatial(_state.value.spatial.copy(spatialIntensity = intensity))
+        return true
+    }
+
+    private fun updateSpatial(config: SpatialConfig) {
+        val normalized = config.normalized()
+        val updated = _state.value.copy(spatial = normalized)
+        _state.value = updated
+        pushSettingsToProcessors(updated)
+        scope.launch { preferencesRepository.saveSpatialConfig(normalized) }
+    }
+
+    // ---------------- Fade In / Fade Out (Global = Free, Per-Track = Premium) ----------------
+
+    fun setGlobalFadeConfig(config: TrackFadeConfig) {
+        val normalized = config.normalized()
+        val updated = _state.value.copy(globalFade = normalized)
+        _state.value = updated
+        scope.launch { preferencesRepository.saveGlobalFadeConfig(normalized) }
+    }
+
+    fun setTrackFadeOverride(songId: Long, config: TrackFadeConfig): Boolean {
+        if (songId <= 0L) return false
+        if (!_state.value.isPremiumUnlocked) return false
+        val normalized = config.normalized()
+        val nextMap = _state.value.trackFadeOverrides.toMutableMap().apply {
+            put(songId, normalized)
+        }
+        _state.value = _state.value.copy(trackFadeOverrides = nextMap)
+        scope.launch { preferencesRepository.saveTrackFadeOverrides(nextMap) }
+        return true
+    }
+
+    fun clearTrackFadeOverride(songId: Long) {
+        if (songId <= 0L) return
+        if (!_state.value.trackFadeOverrides.containsKey(songId)) return
+        val nextMap = _state.value.trackFadeOverrides.toMutableMap().apply {
+            remove(songId)
+        }
+        _state.value = _state.value.copy(trackFadeOverrides = nextMap)
+        scope.launch { preferencesRepository.saveTrackFadeOverrides(nextMap) }
+    }
+
+    /**
+     * Resolves the effective fade configuration for [songId]:
+     * Premium users get per-track overrides when configured; otherwise falls back to global defaults.
+     */
+    fun resolveFadeForTrack(songId: Long?): TrackFadeConfig {
+        val s = _state.value
+        if (s.isPremiumUnlocked && songId != null && songId > 0L) {
+            s.trackFadeOverrides[songId]?.let { return it }
+        }
+        return s.globalFade
+    }
+
+    fun hasTrackOverride(songId: Long?): Boolean {
+        if (songId == null || songId <= 0L) return false
+        return _state.value.trackFadeOverrides.containsKey(songId)
+    }
+
+    // ---------------- Premium Entitlement (Local Preview Unlock — ready for Play Billing hook) ----------------
+
+    fun setPremiumPreviewUnlocked(unlocked: Boolean) {
+        val updated = _state.value.copy(isPremiumUnlocked = unlocked)
+        _state.value = updated
+        pushSettingsToProcessors(updated)
+        scope.launch { preferencesRepository.saveNovaPremiumPreviewUnlocked(unlocked) }
+    }
+
+    fun resetAllEffects() {
+        val defaultReverb = ReverbConfig(enabled = false)
+        val defaultSpatial = SpatialConfig(enabled = false)
+        val defaultFade = TrackFadeConfig()
+        val updated = _state.value.copy(
+            reverb = defaultReverb,
+            spatial = defaultSpatial,
+            globalFade = defaultFade
+        )
+        _state.value = updated
+        pushSettingsToProcessors(updated)
+        scope.launch {
+            preferencesRepository.saveReverbConfig(defaultReverb)
+            preferencesRepository.saveSpatialConfig(defaultSpatial)
+            preferencesRepository.saveGlobalFadeConfig(defaultFade)
+        }
+    }
+
+    private fun pushSettingsToProcessors(state: AudioEffectsState) {
+        for (proc in processors) {
+            proc.updateSettings(
+                reverb = state.reverb,
+                spatial = state.spatial,
+                effectsLicensed = state.isPremiumUnlocked
+            )
+        }
+    }
+
+    suspend fun awaitInitialLoad(): AudioEffectsState {
+        val saved = preferencesRepository.getAudioEffectsPersistenceStateOnce()
+        val hydrated = _state.value.copy(
+            reverb = saved.reverb.normalized(),
+            spatial = saved.spatial.normalized(),
+            globalFade = saved.globalFade.normalized(),
+            trackFadeOverrides = saved.trackFadeOverrides,
+            isPremiumUnlocked = saved.premiumPreviewUnlocked
+        )
+        _state.value = hydrated
+        pushSettingsToProcessors(hydrated)
+        return hydrated
+    }
+}

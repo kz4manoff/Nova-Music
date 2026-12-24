@@ -79,7 +79,9 @@ fun DiscoverScreen(
     youTubeViewModel: YouTubeViewModel,
     onOpenSettings: () -> Unit,
     bottomContentPadding: Dp,
-    onPlayDiscoverTrack: ((YouTubeVideoItem, List<YouTubeVideoItem>) -> Unit)? = null
+    onPlayDiscoverTrack: ((YouTubeVideoItem, List<YouTubeVideoItem>) -> Unit)? = null,
+    isActiveTab: Boolean = true,
+    onSubscreenOpenChange: (Boolean) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val ytState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
@@ -104,13 +106,18 @@ fun DiscoverScreen(
         }
     }
 
-    BackHandler(enabled = state.collectionDetail != null) {
+    val hasSubscreen = state.collectionDetail != null || state.artistProfile != null || ytState.isSearchScreenOpen
+    LaunchedEffect(hasSubscreen) {
+        onSubscreenOpenChange(hasSubscreen)
+    }
+
+    BackHandler(enabled = isActiveTab && state.collectionDetail != null) {
         viewModel.closeCollectionDetail()
     }
-    BackHandler(enabled = state.artistProfile != null && state.collectionDetail == null) {
+    BackHandler(enabled = isActiveTab && state.artistProfile != null && state.collectionDetail == null) {
         viewModel.closeArtistProfile()
     }
-    BackHandler(enabled = ytState.isSearchScreenOpen && state.collectionDetail == null && state.artistProfile == null) {
+    BackHandler(enabled = isActiveTab && ytState.isSearchScreenOpen && state.collectionDetail == null && state.artistProfile == null) {
         youTubeViewModel.closeSearchScreen()
     }
 

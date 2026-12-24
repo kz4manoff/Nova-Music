@@ -820,6 +820,18 @@ class AudioPlayerManager(
         )
     }
 
+    fun previewTrackFade(fadeInSeconds: Float, fadeOutSeconds: Float) {
+        val controller = mediaController ?: return
+        val args = bundleOf(
+            PlaybackSessionContract.EXTRA_FADE_PREVIEW_IN_SEC to fadeInSeconds,
+            PlaybackSessionContract.EXTRA_FADE_PREVIEW_OUT_SEC to fadeOutSeconds
+        )
+        controller.sendCustomCommand(
+            SessionCommand(PlaybackSessionContract.ACTION_PREVIEW_FADE, Bundle.EMPTY),
+            args
+        )
+    }
+
     fun playNext(song: Song) {
         if (song.isYouTubeTrack) {
             youTubeQueueHandler?.invoke(song, true)

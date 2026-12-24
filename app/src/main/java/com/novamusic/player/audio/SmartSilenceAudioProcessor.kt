@@ -175,10 +175,15 @@ class SmartSilenceAudioProcessor(
 @OptIn(UnstableApi::class)
 class SmartSilenceAudioProcessorChain(
     val smartSilenceProcessor: SmartSilenceAudioProcessor,
+    val audioEffectsProcessor: NovaAudioEffectsProcessor? = null,
     private val sonicProcessor: SonicAudioProcessor = SonicAudioProcessor()
 ) : DefaultAudioSink.AudioProcessorChain {
 
-    private val processors: Array<AudioProcessor> = arrayOf(smartSilenceProcessor, sonicProcessor)
+    private val processors: Array<AudioProcessor> = if (audioEffectsProcessor != null) {
+        arrayOf(smartSilenceProcessor, audioEffectsProcessor, sonicProcessor)
+    } else {
+        arrayOf(smartSilenceProcessor, sonicProcessor)
+    }
 
     override fun getAudioProcessors(): Array<AudioProcessor> = processors
 

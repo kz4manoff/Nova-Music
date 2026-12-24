@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -111,6 +112,7 @@ fun SettingsScreen(
     onOpenAppearance: () -> Unit,
     onOpenPlayback: () -> Unit,
     onOpenAudioEqualizer: () -> Unit,
+    onOpenAudioEffects: () -> Unit = {},
     onOpenHeadphones: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenFcmDiagnostics: () -> Unit,
@@ -248,6 +250,15 @@ fun SettingsScreen(
                         statusBadge = if (eqState.isEnabled) eqState.activePresetName else "Off",
                         highlightIcon = eqState.isEnabled,
                         onClick = onOpenAudioEqualizer
+                    )
+                    NovaSettingsDivider()
+                    NovaSettingsCategoryRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Audio Effects Pro",
+                        description = "Reverb Pro, Spatial Audio Pro & per-track Fade In / Out",
+                        statusBadge = "Studio",
+                        highlightIcon = true,
+                        onClick = onOpenAudioEffects
                     )
                     NovaSettingsDivider()
                     NovaSettingsCategoryRow(

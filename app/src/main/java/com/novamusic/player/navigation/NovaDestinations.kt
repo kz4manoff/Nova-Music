@@ -11,6 +11,7 @@ object NovaDestinations {
     const val PLAYLISTS = "playlists"
     const val WRAPPED = "wrapped"
     const val EQUALIZER = "equalizer"
+    const val AUDIO_EFFECTS = "audio-effects"
     const val SETTINGS = "settings"
     const val SETTINGS_APPEARANCE = "settings/appearance"
     const val SETTINGS_PLAYBACK = "settings/playback"

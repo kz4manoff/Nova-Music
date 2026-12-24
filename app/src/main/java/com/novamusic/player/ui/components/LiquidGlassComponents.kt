@@ -161,6 +161,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 val LocalReducedMotion = compositionLocalOf { false }
@@ -490,68 +491,82 @@ fun LiquidGlassSurface(
         else -> Modifier
     }
 
-    Box(
-        modifier = modifier
-            .onGloballyPositioned { coords ->
-                val pos = coords.positionInRoot()
-                rootPos = pos.y
-                rootX = pos.x
+    val baseModifier = modifier
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            rootPos = pos.y
+            rootX = pos.x
+        }
+        .scale(pressScale)
+        .let { mod ->
+            // On Android, elevation shadows render underneath semi-transparent fills and bleed
+            // through dark-mode translucent glass as a dark rectangle. Only apply hardware shadow
+            // on opaque surfaces or light mode; dark translucent glass uses layered tint + rim.
+            if (elevation > 0.dp && (opaqueSurface || isLight)) {
+                mod.shadow(
+                    elevation = elevation,
+                    shape = shape,
+                    ambientColor = if (highlighted) palette.glow.copy(alpha = 0.55f) else novaColors.glassShadow,
+                    spotColor = if (highlighted) accent.copy(alpha = 0.65f) else novaColors.glassShadow
+                )
+            } else {
+                mod
             }
-            .scale(pressScale)
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                ambientColor = if (highlighted) palette.glow.copy(alpha = 0.55f) else novaColors.glassShadow,
-                spotColor = if (highlighted) accent.copy(alpha = 0.65f) else novaColors.glassShadow
+        }
+        .clip(shape)
+        .background(baseBrush, shape)
+        .drawWithContent {
+            // Paint optical glass specular refraction & inner bevels behind content so they
+            // never cast a rectangular dark band over track artwork, text, or icons.
+            val shiftPhase = ((rootPos + rootX) * 0.0008f) % 1f
+            val specularStart = Offset(size.width * (0.05f + shiftPhase * 0.25f), 0f)
+            val specularEnd = Offset(size.width * (0.72f + shiftPhase * 0.18f), size.height * 0.78f)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isLight) 0.34f else 0.11f),
+                        Color.White.copy(alpha = if (isLight) 0.10f else 0.025f),
+                        Color.Transparent
+                    ),
+                    start = specularStart,
+                    end = specularEnd
+                )
             )
-            .clip(shape)
-            .background(baseBrush)
-            .drawWithContent {
-                drawContent()
 
-                // Position-reactive diagonal specular refraction catchlight
-                val shiftPhase = ((rootPos + rootX) * 0.0008f) % 1f
-                val specularStart = Offset(size.width * (0.05f + shiftPhase * 0.25f), 0f)
-                val specularEnd = Offset(size.width * (0.72f + shiftPhase * 0.18f), size.height * 0.78f)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isLight) 0.34f else 0.13f),
-                            Color.White.copy(alpha = if (isLight) 0.10f else 0.03f),
-                            Color.Transparent
-                        ),
-                        start = specularStart,
-                        end = specularEnd
-                    )
+            // Soft upper internal lip highlight
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        novaColors.innerShadowTop,
+                        Color.Transparent
+                    ),
+                    startY = 0f,
+                    endY = (size.height * 0.16f).coerceAtMost(28f)
                 )
+            )
 
-                // Soft upper internal lip highlight
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            novaColors.innerShadowTop,
-                            Color.Transparent
-                        ),
-                        startY = 0f,
-                        endY = (size.height * 0.14f).coerceAtMost(28f)
-                    )
+            // Subtle lower internal depth bevel (kept very light in dark mode)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        novaColors.innerShadowBottom.copy(
+                            alpha = novaColors.innerShadowBottom.alpha * (if (isLight) 0.50f else 0.28f)
+                        )
+                    ),
+                    startY = (size.height * 0.80f).coerceAtLeast(size.height - 28f),
+                    endY = size.height
                 )
+            )
 
-                // Soft lower internal depth shadow
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            novaColors.innerShadowBottom.copy(alpha = novaColors.innerShadowBottom.alpha * 0.65f)
-                        ),
-                        startY = (size.height * 0.80f).coerceAtLeast(size.height - 32f),
-                        endY = size.height
-                    )
-                )
-            }
-            .border(width = 0.75.dp, brush = rimBrush, shape = shape)
-            .then(clickableMod)
-            .padding(contentPadding),
+            drawContent()
+        }
+        .border(width = 0.75.dp, brush = rimBrush, shape = shape)
+        .then(clickableMod)
+        .padding(contentPadding)
+
+    Box(
+        modifier = baseModifier,
         content = content
     )
 }
@@ -1128,7 +1143,8 @@ fun LiquidGlassTabBar(
     tabs: List<LiquidGlassNavTab>,
     currentRoute: String,
     onSelectTab: (LiquidGlassNavTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    externalSlotProvider: (() -> Float?)? = null
 ) {
     val reducedMotion = LocalReducedMotion.current
     val animStyle = LocalPlayerAnimationStyle.current
@@ -1162,10 +1178,12 @@ fun LiquidGlassTabBar(
     var dragVelocityX by remember { mutableFloatStateOf(0f) }
     var isTouchingBar by remember { mutableStateOf(false) }
 
+    val externalSlot = if (dragSlot == null) externalSlotProvider?.invoke() else null
+
     val indicatorSlot by animateFloatAsState(
-        targetValue = dragSlot ?: selectedIndex.toFloat(),
+        targetValue = dragSlot ?: externalSlot ?: selectedIndex.toFloat(),
         animationSpec = when {
-            dragSlot != null || reducedMotion -> snap()
+            dragSlot != null || externalSlot != null || reducedMotion -> snap()
             animStyle == PlayerAnimationStyle.MINIMAL -> tween(180, easing = FastOutSlowInEasing)
             else -> spring(dampingRatio = 0.72f, stiffness = 360f)
         },
@@ -1226,13 +1244,18 @@ fun LiquidGlassTabBar(
                 val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 val capsuleBlurPx = with(density) { 14.dp.toPx() }
 
-                val isDragging = dragSlot != null
+                val isDragging = dragSlot != null || externalSlot != null
                 val travelDelta = if (reducedMotion || animStyle == PlayerAnimationStyle.MINIMAL) {
                     0f
                 } else {
                     val settleDist = if (isDragging) 0f else abs(selectedIndex.toFloat() - indicatorSlot)
                     val velStretch = (abs(animatedVelocityX) / 1600f).coerceIn(0f, 0.85f)
-                    (settleDist * 0.42f + velStretch * 0.48f).coerceIn(0f, 0.85f)
+                    val midSwipeStretch = if (externalSlot != null) {
+                        abs(externalSlot - externalSlot.roundToInt()) * 0.55f
+                    } else {
+                        0f
+                    }
+                    (settleDist * 0.42f + velStretch * 0.48f + midSwipeStretch).coerceIn(0f, 0.85f)
                 }
                 // Subtle volume-conserving liquid morphing during horizontal transitions
                 val lensScaleX = (1f + travelDelta * 0.18f) * touchLensBoost
@@ -1549,17 +1572,24 @@ fun LiquidGlassArtwork(
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = shadowElevation,
-                shape = shape,
-                ambientColor = shadowHue.copy(alpha = 0.72f),
-                spotColor = palette.primary.copy(alpha = 0.85f)
-            )
+            .let { mod ->
+                if (shadowElevation > 0.dp) {
+                    mod.shadow(
+                        elevation = shadowElevation,
+                        shape = shape,
+                        ambientColor = shadowHue.copy(alpha = 0.72f),
+                        spotColor = palette.primary.copy(alpha = 0.85f)
+                    )
+                } else {
+                    mod
+                }
+            }
             .clip(shape)
             .background(
                 Brush.radialGradient(
                     colors = listOf(palette.primary.copy(alpha = 0.30f), Color(0xFF181818), Color(0xFF050505))
-                )
+                ),
+                shape
             ),
         contentAlignment = Alignment.Center
     ) {

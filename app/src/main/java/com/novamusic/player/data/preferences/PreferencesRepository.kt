@@ -26,7 +26,13 @@ import com.novamusic.player.data.model.SmartSilenceSensitivity
 import com.novamusic.player.data.model.SortDirection
 import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.model.ThemeMode
+import com.novamusic.player.audio.AudioEffectsPersistenceState
+import com.novamusic.player.audio.ReverbConfig
+import com.novamusic.player.audio.ReverbPreset
 import com.novamusic.player.audio.SmartSilenceConfig
+import com.novamusic.player.audio.SpatialConfig
+import com.novamusic.player.audio.SpatialPreset
+import com.novamusic.player.audio.TrackFadeConfig
 import com.novamusic.player.audio.TrackTransitionEngine
 import com.novamusic.player.data.discover.FollowedArtistEntry
 import kotlinx.coroutines.flow.Flow
@@ -210,6 +216,31 @@ class PreferencesRepository(private val context: Context) {
         val DISCOVER_RECENT_SEARCHES = stringPreferencesKey("discover_recent_searches_json")
         val DISCOVER_FOLLOWED_ARTISTS = stringPreferencesKey("discover_followed_artists_json")
         val DISCOVER_DISABLED_PROVIDERS = stringSetPreferencesKey("discover_disabled_providers")
+
+        // Audio Effects Pro & Per-Track Fade Persistence
+        val REVERB_ENABLED = booleanPreferencesKey("fx_reverb_enabled")
+        val REVERB_PRESET = stringPreferencesKey("fx_reverb_preset")
+        val REVERB_INTENSITY = floatPreferencesKey("fx_reverb_intensity")
+        val REVERB_ROOM_SIZE = floatPreferencesKey("fx_reverb_room_size")
+        val REVERB_DECAY_SEC = floatPreferencesKey("fx_reverb_decay_sec")
+        val REVERB_WET_DRY = floatPreferencesKey("fx_reverb_wet_dry")
+
+        val SPATIAL_ENABLED = booleanPreferencesKey("fx_spatial_enabled")
+        val SPATIAL_PRESET = stringPreferencesKey("fx_spatial_preset")
+        val SPATIAL_WIDENING_3D = booleanPreferencesKey("fx_spatial_widening_3d")
+        val SPATIAL_VIRTUAL_SURROUND = booleanPreferencesKey("fx_spatial_virtual_surround")
+        val SPATIAL_WIDTH = floatPreferencesKey("fx_spatial_width")
+        val SPATIAL_DEPTH = floatPreferencesKey("fx_spatial_depth")
+        val SPATIAL_BALANCE = floatPreferencesKey("fx_spatial_balance")
+        val SPATIAL_INTENSITY = floatPreferencesKey("fx_spatial_intensity")
+
+        val FADE_GLOBAL_IN_ENABLED = booleanPreferencesKey("fx_fade_global_in_enabled")
+        val FADE_GLOBAL_IN_SEC = floatPreferencesKey("fx_fade_global_in_sec")
+        val FADE_GLOBAL_OUT_ENABLED = booleanPreferencesKey("fx_fade_global_out_enabled")
+        val FADE_GLOBAL_OUT_SEC = floatPreferencesKey("fx_fade_global_out_sec")
+        val FADE_TRACK_OVERRIDES_JSON = stringPreferencesKey("fx_fade_track_overrides_json")
+
+        val NOVA_PREMIUM_PREVIEW_UNLOCKED = booleanPreferencesKey("nova_premium_preview_unlocked")
     }
 
     val appSettings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -817,6 +848,133 @@ class PreferencesRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    // ---- Audio Effects Pro & Per-Track Fade Persistence ----
+
+    suspend fun getAudioEffectsPersistenceStateOnce(): AudioEffectsPersistenceState {
+        val prefs = context.dataStore.data.first()
+        val reverbPreset = ReverbPreset.fromStorageKey(prefs[Keys.REVERB_PRESET])
+        val spatialPreset = SpatialPreset.fromStorageKey(prefs[Keys.SPATIAL_PRESET])
+        val reverb = ReverbConfig(
+            enabled = prefs[Keys.REVERB_ENABLED] ?: false,
+            preset = reverbPreset,
+            intensity = prefs[Keys.REVERB_INTENSITY] ?: reverbPreset.defaultIntensity,
+            roomSize = prefs[Keys.REVERB_ROOM_SIZE] ?: reverbPreset.defaultRoomSize,
+            decayTimeSec = prefs[Keys.REVERB_DECAY_SEC] ?: reverbPreset.defaultDecaySec,
+            wetDryMix = prefs[Keys.REVERB_WET_DRY] ?: reverbPreset.defaultWetMix
+        ).normalized()
+        val spatial = SpatialConfig(
+            enabled = prefs[Keys.SPATIAL_ENABLED] ?: false,
+            preset = spatialPreset,
+            stereoWidening3D = prefs[Keys.SPATIAL_WIDENING_3D] ?: spatialPreset.stereoWidening3D,
+            virtualSurround = prefs[Keys.SPATIAL_VIRTUAL_SURROUND] ?: spatialPreset.virtualSurround,
+            stereoWidth = prefs[Keys.SPATIAL_WIDTH] ?: spatialPreset.stereoWidth,
+            depth = prefs[Keys.SPATIAL_DEPTH] ?: spatialPreset.depth,
+            balance = prefs[Keys.SPATIAL_BALANCE] ?: 0f,
+            spatialIntensity = prefs[Keys.SPATIAL_INTENSITY] ?: spatialPreset.spatialIntensity
+        ).normalized()
+        val globalFade = TrackFadeConfig(
+            fadeInEnabled = prefs[Keys.FADE_GLOBAL_IN_ENABLED] ?: false,
+            fadeInSeconds = prefs[Keys.FADE_GLOBAL_IN_SEC] ?: TrackFadeConfig.DEFAULT_FADE_IN_SECONDS,
+            fadeOutEnabled = prefs[Keys.FADE_GLOBAL_OUT_ENABLED] ?: false,
+            fadeOutSeconds = prefs[Keys.FADE_GLOBAL_OUT_SEC] ?: TrackFadeConfig.DEFAULT_FADE_OUT_SECONDS
+        ).normalized()
+        val overrides = decodeTrackFadeOverrides(prefs[Keys.FADE_TRACK_OVERRIDES_JSON])
+        val premiumUnlocked = prefs[Keys.NOVA_PREMIUM_PREVIEW_UNLOCKED] ?: false
+        return AudioEffectsPersistenceState(
+            reverb = reverb,
+            spatial = spatial,
+            globalFade = globalFade,
+            trackFadeOverrides = overrides,
+            premiumPreviewUnlocked = premiumUnlocked
+        )
+    }
+
+    suspend fun saveReverbConfig(config: ReverbConfig) {
+        val c = config.normalized()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.REVERB_ENABLED] = c.enabled
+            prefs[Keys.REVERB_PRESET] = c.preset.name
+            prefs[Keys.REVERB_INTENSITY] = c.intensity
+            prefs[Keys.REVERB_ROOM_SIZE] = c.roomSize
+            prefs[Keys.REVERB_DECAY_SEC] = c.decayTimeSec
+            prefs[Keys.REVERB_WET_DRY] = c.wetDryMix
+        }
+    }
+
+    suspend fun saveSpatialConfig(config: SpatialConfig) {
+        val c = config.normalized()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SPATIAL_ENABLED] = c.enabled
+            prefs[Keys.SPATIAL_PRESET] = c.preset.name
+            prefs[Keys.SPATIAL_WIDENING_3D] = c.stereoWidening3D
+            prefs[Keys.SPATIAL_VIRTUAL_SURROUND] = c.virtualSurround
+            prefs[Keys.SPATIAL_WIDTH] = c.stereoWidth
+            prefs[Keys.SPATIAL_DEPTH] = c.depth
+            prefs[Keys.SPATIAL_BALANCE] = c.balance
+            prefs[Keys.SPATIAL_INTENSITY] = c.spatialIntensity
+        }
+    }
+
+    suspend fun saveGlobalFadeConfig(config: TrackFadeConfig) {
+        val c = config.normalized()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FADE_GLOBAL_IN_ENABLED] = c.fadeInEnabled
+            prefs[Keys.FADE_GLOBAL_IN_SEC] = c.fadeInSeconds
+            prefs[Keys.FADE_GLOBAL_OUT_ENABLED] = c.fadeOutEnabled
+            prefs[Keys.FADE_GLOBAL_OUT_SEC] = c.fadeOutSeconds
+        }
+    }
+
+    suspend fun saveTrackFadeOverrides(overrides: Map<Long, TrackFadeConfig>) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FADE_TRACK_OVERRIDES_JSON] = encodeTrackFadeOverrides(overrides)
+        }
+    }
+
+    suspend fun saveNovaPremiumPreviewUnlocked(unlocked: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOVA_PREMIUM_PREVIEW_UNLOCKED] = unlocked
+        }
+    }
+
+    private fun encodeTrackFadeOverrides(overrides: Map<Long, TrackFadeConfig>): String {
+        val root = JSONObject()
+        overrides.forEach { (songId, cfg) ->
+            val c = cfg.normalized()
+            root.put(
+                songId.toString(),
+                JSONObject().apply {
+                    put("inOn", c.fadeInEnabled)
+                    put("inSec", c.fadeInSeconds.toDouble())
+                    put("outOn", c.fadeOutEnabled)
+                    put("outSec", c.fadeOutSeconds.toDouble())
+                }
+            )
+        }
+        return root.toString()
+    }
+
+    private fun decodeTrackFadeOverrides(raw: String?): Map<Long, TrackFadeConfig> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = mutableMapOf<Long, TrackFadeConfig>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val songId = k.toLongOrNull() ?: continue
+                val obj = root.optJSONObject(k) ?: continue
+                result[songId] = TrackFadeConfig(
+                    fadeInEnabled = obj.optBoolean("inOn", false),
+                    fadeInSeconds = obj.optDouble("inSec", TrackFadeConfig.DEFAULT_FADE_IN_SECONDS.toDouble()).toFloat(),
+                    fadeOutEnabled = obj.optBoolean("outOn", false),
+                    fadeOutSeconds = obj.optDouble("outSec", TrackFadeConfig.DEFAULT_FADE_OUT_SECONDS.toDouble()).toFloat()
+                ).normalized()
+            }
+            result.toMap()
+        }.getOrDefault(emptyMap())
     }
 
     companion object {

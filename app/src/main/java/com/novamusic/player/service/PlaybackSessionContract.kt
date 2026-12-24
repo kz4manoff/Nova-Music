@@ -15,4 +15,8 @@ object PlaybackSessionContract {
     const val ACTION_WIDGET_PLAY_PAUSE = "com.novamusic.player.action.WIDGET_PLAY_PAUSE"
     const val ACTION_WIDGET_NEXT = "com.novamusic.player.action.WIDGET_NEXT"
     const val ACTION_WIDGET_PREVIOUS = "com.novamusic.player.action.WIDGET_PREVIOUS"
+
+    const val ACTION_PREVIEW_FADE = "com.novamusic.player.action.PREVIEW_FADE"
+    const val EXTRA_FADE_PREVIEW_IN_SEC = "extra_fade_preview_in_sec"
+    const val EXTRA_FADE_PREVIEW_OUT_SEC = "extra_fade_preview_out_sec"
 }

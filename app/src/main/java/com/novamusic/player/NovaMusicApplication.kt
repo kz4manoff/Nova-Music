@@ -3,6 +3,7 @@ package com.novamusic.player
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import com.novamusic.player.audio.AudioEffectsManager
 import com.novamusic.player.audio.AudioOutputManager
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
@@ -57,6 +58,7 @@ class AppContainer(context: Context) {
         persistCallback = { event -> wrappedRepository.persistListeningSession(event) }
     )
     val equalizerManager: EqualizerManager = EqualizerManager(preferencesRepository)
+    val audioEffectsManager: AudioEffectsManager = AudioEffectsManager(preferencesRepository)
     val audioOutputManager: AudioOutputManager = AudioOutputManager(appContext)
     val widgetCoordinator: NovaWidgetCoordinator = NovaWidgetCoordinator(
         context = appContext,

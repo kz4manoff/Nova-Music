@@ -28,6 +28,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
@@ -39,10 +43,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,9 +85,13 @@ import com.novamusic.player.ui.components.LocalNavBarAppearance
 import com.novamusic.player.ui.components.LocalPlayerAnimationStyle
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberReducedMotion
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.novamusic.player.ui.discover.DiscoverScreen
 import com.novamusic.player.ui.discover.DiscoverViewModel
+import com.novamusic.player.ui.effects.AudioEffectsScreen
+import com.novamusic.player.ui.effects.AudioEffectsViewModel
 import com.novamusic.player.ui.equalizer.EqualizerScreen
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
 import com.novamusic.player.ui.home.HomeScreen
@@ -134,6 +144,7 @@ fun NovaMainAppShell(
     val libraryViewModel: LibraryViewModel = viewModel(factory = factory)
     val playerViewModel: PlayerViewModel = viewModel(factory = factory)
     val equalizerViewModel: EqualizerViewModel = viewModel(factory = factory)
+    val audioEffectsViewModel: AudioEffectsViewModel = viewModel(factory = factory)
     val playlistsViewModel: PlaylistsViewModel = viewModel(factory = factory)
     val discoverViewModel: DiscoverViewModel = viewModel(factory = factory)
     val youTubeViewModel: YouTubeViewModel = viewModel(factory = factory)
@@ -196,6 +207,64 @@ fun NovaMainAppShell(
         }
     }
 
+    val reducedMotion = rememberReducedMotion() || !appSettings.interfaceAnimations
+    val coroutineScope = rememberCoroutineScope()
+
+    // 5 Floating Liquid Glass Tabs in swipe order: Home → Discover → Library → Search → Playlists
+    val mainTabRoutes = remember {
+        listOf(
+            NovaDestinations.HOME,
+            NovaDestinations.DISCOVER,
+            NovaDestinations.LIBRARY,
+            NovaDestinations.SEARCH,
+            NovaDestinations.PLAYLISTS
+        )
+    }
+    val bottomTabs = remember {
+        listOf(
+            LiquidGlassNavTab(NovaDestinations.HOME, "Home", Icons.Rounded.Home),
+            LiquidGlassNavTab(NovaDestinations.DISCOVER, "Discover", Icons.Rounded.Explore),
+            LiquidGlassNavTab(NovaDestinations.LIBRARY, "Library", Icons.Rounded.LibraryBooks),
+            LiquidGlassNavTab(NovaDestinations.SEARCH, "Search", Icons.Rounded.Search),
+            LiquidGlassNavTab(NovaDestinations.PLAYLISTS, "Playlists", Icons.Rounded.QueueMusic)
+        )
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { mainTabRoutes.size })
+    val activeTabIndex by remember { derivedStateOf { pagerState.currentPage } }
+    var isDiscoverSubscreenOpen by remember { mutableStateOf(false) }
+
+    val navigateTab: (String) -> Unit = { route ->
+        val normalizedRoute = route.substringBefore('?')
+        val targetIndex = mainTabRoutes.indexOf(normalizedRoute)
+        if (targetIndex >= 0) {
+            val wasOnMainTabs = navController.currentBackStackEntry?.destination?.route == NovaDestinations.HOME
+            if (!wasOnMainTabs) {
+                navController.popBackStack(NovaDestinations.HOME, inclusive = false)
+            }
+            coroutineScope.launch {
+                if (!wasOnMainTabs || reducedMotion) {
+                    pagerState.scrollToPage(targetIndex)
+                } else if (pagerState.currentPage != targetIndex) {
+                    pagerState.animateScrollToPage(
+                        page = targetIndex,
+                        animationSpec = spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 380f
+                        )
+                    )
+                }
+            }
+        } else {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     LaunchedEffect(deepLinkTrigger, deepLinkRoute) {
         if (deepLinkTrigger > 0 && !deepLinkRoute.isNullOrBlank()) {
             showNowPlaying = false
@@ -203,20 +272,8 @@ fun NovaMainAppShell(
             showAudioOutputSheet = false
             when {
                 deepLinkRoute == NovaDestinations.SETTINGS_UPDATES -> openUpdatesDestination()
-                deepLinkRoute in setOf(
-                    NovaDestinations.HOME,
-                    NovaDestinations.DISCOVER,
-                    NovaDestinations.LIBRARY,
-                    NovaDestinations.SEARCH,
-                    NovaDestinations.PLAYLISTS
-                ) -> {
-                    navController.navigate(deepLinkRoute) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
+                deepLinkRoute.substringBefore('?') in mainTabRoutes -> {
+                    navigateTab(deepLinkRoute)
                 }
                 deepLinkRoute.startsWith("${NovaDestinations.SETTINGS}/") -> {
                     val routeNow = navController.currentBackStackEntry?.destination?.route
@@ -264,6 +321,20 @@ fun NovaMainAppShell(
         }
     }
 
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: NovaDestinations.HOME
+    val isOnMainTabs = currentRoute == NovaDestinations.HOME
+    val effectiveCurrentRoute = if (isOnMainTabs) {
+        mainTabRoutes.getOrElse(activeTabIndex) { NovaDestinations.HOME }
+    } else {
+        currentRoute
+    }
+    val isSettingsRoute = remember(currentRoute) {
+        currentRoute == NovaDestinations.SETTINGS ||
+            currentRoute.startsWith("${NovaDestinations.SETTINGS}/")
+    }
+    val isWrappedRoute = currentRoute == NovaDestinations.WRAPPED
+
     BackHandler(enabled = lyricsTargetSong != null) {
         lyricsTargetSong = null
     }
@@ -271,37 +342,29 @@ fun NovaMainAppShell(
         nowPlayingCollapseProgress = 0f
         showNowPlaying = false
     }
-
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: NovaDestinations.HOME
-    val isSettingsRoute = remember(currentRoute) {
-        currentRoute == NovaDestinations.SETTINGS ||
-            currentRoute.startsWith("${NovaDestinations.SETTINGS}/")
-    }
-    val isWrappedRoute = currentRoute == NovaDestinations.WRAPPED
-
-    // 5 Floating Liquid Glass Tabs: Home, Discover, Library, Search, Playlists
-    val bottomTabs = remember {
-        listOf(
-            LiquidGlassNavTab(NovaDestinations.HOME, "Home", Icons.Rounded.Home),
-            LiquidGlassNavTab(NovaDestinations.DISCOVER, "Discover", Icons.Rounded.Explore),
-            LiquidGlassNavTab(NovaDestinations.LIBRARY, "Library", Icons.Rounded.LibraryBooks),
-            LiquidGlassNavTab(NovaDestinations.SEARCH, "Search", Icons.Rounded.Search),
-            LiquidGlassNavTab(NovaDestinations.PLAYLISTS, "Playlists", Icons.Rounded.QueueMusic)
-        )
-    }
-
-    val navigateTab: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+    BackHandler(
+        enabled = isOnMainTabs &&
+            activeTabIndex != 0 &&
+            !showNowPlaying &&
+            lyricsTargetSong == null &&
+            youTubePlaybackRequest == null &&
+            !isDiscoverSubscreenOpen
+    ) {
+        coroutineScope.launch {
+            if (reducedMotion) {
+                pagerState.scrollToPage(0)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = 0,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 380f
+                    )
+                )
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
-    val reducedMotion = rememberReducedMotion() || !appSettings.interfaceAnimations
     val overlayOpen = showNowPlaying || lyricsTargetSong != null
     val activeCollapseFraction = if (showNowPlaying && lyricsTargetSong == null) {
         nowPlayingCollapseProgress.coerceIn(0f, 1f)
@@ -437,10 +500,25 @@ fun NovaMainAppShell(
                             },
                             label = "settings_navbar_visibility"
                         ) {
+                            val pagerSlotProvider = remember(pagerState, isOnMainTabs) {
+                                if (isOnMainTabs) {
+                                    {
+                                        if (pagerState.isScrollInProgress) {
+                                            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                                .coerceIn(0f, (mainTabRoutes.size - 1).toFloat())
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
                             LiquidGlassTabBar(
                                 tabs = bottomTabs,
-                                currentRoute = currentRoute,
-                                onSelectTab = { tab -> navigateTab(tab.route) }
+                                currentRoute = effectiveCurrentRoute,
+                                onSelectTab = { tab -> navigateTab(tab.route) },
+                                externalSlotProvider = pagerSlotProvider
                             )
                         }
                     }
@@ -507,92 +585,138 @@ fun NovaMainAppShell(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     composable(NovaDestinations.HOME) {
-                        HomeScreen(
-                            viewModel = homeViewModel,
-                            onOpenSearch = { navigateTab(NovaDestinations.SEARCH) },
-                            onOpenNowPlaying = { showNowPlaying = true },
-                            onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
-                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
-                            onOpenPlaylist = { pid -> navController.navigate(NovaDestinations.playlistDetail(pid)) },
-                            onOpenLibrary = { navigateTab(NovaDestinations.LIBRARY) },
-                            onOpenSettings = {
-                                navController.navigate(NovaDestinations.SETTINGS) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            availableUpdateVersion = pendingUpdateVersion,
-                            onOpenUpdates = openUpdatesDestination,
-                            onOpenWrapped = {
-                                navController.navigate(NovaDestinations.WRAPPED) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
-                            bottomContentPadding = miniPlayerHeight
-                        )
-                    }
-
-                    composable(
-                        route = "library?search={search}",
-                        arguments = listOf(navArgument("search") {
-                            type = NavType.BoolType
-                            defaultValue = false
-                        })
-                    ) { entry ->
-                        val focusSearch = entry.arguments?.getBoolean("search") ?: false
-                        LibraryScreen(
-                            viewModel = libraryViewModel,
-                            initialFocusSearch = focusSearch,
-                            onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
-                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
-                            onOpenFolder = { path -> navController.navigate(NovaDestinations.folderDetail(path)) },
-                            onOpenGenre = { genre -> navController.navigate(NovaDestinations.genreDetail(genre)) },
-                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
-                            bottomContentPadding = miniPlayerHeight
-                        )
-                    }
-
-                    composable(NovaDestinations.SEARCH) {
-                        SearchScreen(
-                            viewModel = libraryViewModel,
-                            onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
-                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
-                            onOpenGenre = { genre -> navController.navigate(NovaDestinations.genreDetail(genre)) },
-                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
-                            bottomContentPadding = miniPlayerHeight
-                        )
-                    }
-
-                    composable(NovaDestinations.PLAYLISTS) {
-                        PlaylistsScreen(
-                            viewModel = playlistsViewModel,
-                            onOpenPlaylist = { pid -> navController.navigate(NovaDestinations.playlistDetail(pid)) },
-                            onOpenFavorites = { navController.navigate(NovaDestinations.FAVORITES_DETAIL) },
-                            bottomContentPadding = miniPlayerHeight
-                        )
-                    }
-
-                    composable(NovaDestinations.DISCOVER) {
-                        DiscoverScreen(
-                            viewModel = discoverViewModel,
-                            youTubeViewModel = youTubeViewModel,
-                            onOpenSettings = {
-                                navController.navigate(NovaDestinations.SETTINGS) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            bottomContentPadding = miniPlayerHeight,
-                            onPlayDiscoverTrack = { item, queue ->
-                                nowPlayingCollapseProgress = 0f
-                                showNowPlaying = false
-                                youTubeViewModel.playVideo(item, queue)
+                        val flingBehavior = PagerDefaults.flingBehavior(
+                            state = pagerState,
+                            pagerSnapDistance = PagerSnapDistance.atMost(1),
+                            snapPositionalThreshold = 0.35f,
+                            snapAnimationSpec = if (reducedMotion) {
+                                snap()
+                            } else {
+                                spring(
+                                    dampingRatio = 0.86f,
+                                    stiffness = 380f
+                                )
                             }
                         )
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            beyondViewportPageCount = 4,
+                            userScrollEnabled = !(isDiscoverSubscreenOpen && activeTabIndex == 1) &&
+                                !showNowPlaying &&
+                                lyricsTargetSong == null &&
+                                youTubePlaybackRequest == null,
+                            flingBehavior = flingBehavior,
+                            key = { page -> mainTabRoutes[page] }
+                        ) { page ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (!reducedMotion) {
+                                            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                                                .coerceIn(-1f, 1f)
+                                            val absOffset = abs(pageOffset)
+                                            alpha = 1f - (absOffset * 0.22f)
+                                            val pageScale = 1f - (absOffset * 0.03f)
+                                            scaleX = pageScale
+                                            scaleY = pageScale
+                                        }
+                                    }
+                            ) {
+                                when (page) {
+                                    0 -> HomeScreen(
+                                        viewModel = homeViewModel,
+                                        onOpenSearch = { navigateTab(NovaDestinations.SEARCH) },
+                                        onOpenNowPlaying = { showNowPlaying = true },
+                                        onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
+                                        onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
+                                        onOpenPlaylist = { pid -> navController.navigate(NovaDestinations.playlistDetail(pid)) },
+                                        onOpenLibrary = { navigateTab(NovaDestinations.LIBRARY) },
+                                        onOpenSettings = {
+                                            navController.navigate(NovaDestinations.SETTINGS) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        availableUpdateVersion = pendingUpdateVersion,
+                                        onOpenUpdates = openUpdatesDestination,
+                                        onOpenWrapped = {
+                                            navController.navigate(NovaDestinations.WRAPPED) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                                        bottomContentPadding = miniPlayerHeight
+                                    )
+
+                                    1 -> DiscoverScreen(
+                                        viewModel = discoverViewModel,
+                                        youTubeViewModel = youTubeViewModel,
+                                        onOpenSettings = {
+                                            navController.navigate(NovaDestinations.SETTINGS) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        bottomContentPadding = miniPlayerHeight,
+                                        onPlayDiscoverTrack = { item, queue ->
+                                            nowPlayingCollapseProgress = 0f
+                                            showNowPlaying = false
+                                            youTubeViewModel.playVideo(item, queue)
+                                        },
+                                        isActiveTab = isOnMainTabs && activeTabIndex == 1,
+                                        onSubscreenOpenChange = { isDiscoverSubscreenOpen = it }
+                                    )
+
+                                    2 -> {
+                                        val isLibraryActive by remember(isOnMainTabs) {
+                                            derivedStateOf {
+                                                isOnMainTabs && (pagerState.currentPage == 2 || pagerState.targetPage == 2)
+                                            }
+                                        }
+                                        LibraryScreen(
+                                            viewModel = libraryViewModel,
+                                            initialFocusSearch = false,
+                                            onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
+                                            onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
+                                            onOpenFolder = { path -> navController.navigate(NovaDestinations.folderDetail(path)) },
+                                            onOpenGenre = { genre -> navController.navigate(NovaDestinations.genreDetail(genre)) },
+                                            onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                                            bottomContentPadding = miniPlayerHeight,
+                                            isActiveTab = isLibraryActive
+                                        )
+                                    }
+
+                                    3 -> SearchScreen(
+                                        viewModel = libraryViewModel,
+                                        onOpenAlbum = { albumId -> navController.navigate(NovaDestinations.albumDetail(albumId)) },
+                                        onOpenArtist = { artist -> navController.navigate(NovaDestinations.artistDetail(artist)) },
+                                        onOpenGenre = { genre -> navController.navigate(NovaDestinations.genreDetail(genre)) },
+                                        onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                                        bottomContentPadding = miniPlayerHeight
+                                    )
+
+                                    4 -> PlaylistsScreen(
+                                        viewModel = playlistsViewModel,
+                                        onOpenPlaylist = { pid -> navController.navigate(NovaDestinations.playlistDetail(pid)) },
+                                        onOpenFavorites = { navController.navigate(NovaDestinations.FAVORITES_DETAIL) },
+                                        bottomContentPadding = miniPlayerHeight
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     composable(NovaDestinations.EQUALIZER) {
                         EqualizerScreen(
                             viewModel = equalizerViewModel,
+                            onBack = { navController.popBackStack() },
+                            bottomContentPadding = miniPlayerHeight
+                        )
+                    }
+
+                    composable(NovaDestinations.AUDIO_EFFECTS) {
+                        AudioEffectsScreen(
+                            viewModel = audioEffectsViewModel,
                             onBack = { navController.popBackStack() },
                             bottomContentPadding = miniPlayerHeight
                         )
@@ -613,6 +737,7 @@ fun NovaMainAppShell(
                             onOpenAppearance = { navController.navigate(NovaDestinations.SETTINGS_APPEARANCE) },
                             onOpenPlayback = { navController.navigate(NovaDestinations.SETTINGS_PLAYBACK) },
                             onOpenAudioEqualizer = { navController.navigate(NovaDestinations.SETTINGS_EQUALIZER) },
+                            onOpenAudioEffects = { navController.navigate(NovaDestinations.AUDIO_EFFECTS) },
                             onOpenHeadphones = { navController.navigate(NovaDestinations.SETTINGS_HEADPHONES) },
                             onOpenNotifications = { navController.navigate(NovaDestinations.SETTINGS_NOTIFICATIONS) },
                             onOpenFcmDiagnostics = { navController.navigate(NovaDestinations.SETTINGS_FCM_DIAGNOSTICS) },
@@ -646,6 +771,7 @@ fun NovaMainAppShell(
                             viewModel = settingsViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenFullEqualizer = { navController.navigate(NovaDestinations.EQUALIZER) },
+                            onOpenAudioEffects = { navController.navigate(NovaDestinations.AUDIO_EFFECTS) },
                             onOpenAudioOutput = { showAudioOutputSheet = true },
                             bottomContentPadding = miniPlayerHeight
                         )

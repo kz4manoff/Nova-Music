@@ -1,0 +1,59 @@
+package com.novamusic.player.ui.effects
+
+import androidx.lifecycle.ViewModel
+import com.novamusic.player.audio.AudioEffectsManager
+import com.novamusic.player.audio.AudioEffectsState
+import com.novamusic.player.audio.AudioLevelsSnapshot
+import com.novamusic.player.audio.AudioPlayerManager
+import com.novamusic.player.audio.PlayerUiState
+import com.novamusic.player.audio.ReverbPreset
+import com.novamusic.player.audio.SpatialPreset
+import com.novamusic.player.audio.TrackFadeConfig
+import kotlinx.coroutines.flow.StateFlow
+
+class AudioEffectsViewModel(
+    private val audioEffectsManager: AudioEffectsManager,
+    private val audioPlayerManager: AudioPlayerManager
+) : ViewModel() {
+
+    val effectsState: StateFlow<AudioEffectsState> = audioEffectsManager.state
+    val playerState: StateFlow<PlayerUiState> = audioPlayerManager.playerState
+
+    fun readLiveLevels(): AudioLevelsSnapshot = audioEffectsManager.readLiveLevels()
+
+    // Reverb Pro
+    fun setReverbEnabled(enabled: Boolean): Boolean = audioEffectsManager.setReverbEnabled(enabled)
+    fun selectReverbPreset(preset: ReverbPreset): Boolean = audioEffectsManager.selectReverbPreset(preset)
+    fun setReverbIntensity(intensity: Float): Boolean = audioEffectsManager.setReverbIntensity(intensity)
+    fun setReverbRoomSize(roomSize: Float): Boolean = audioEffectsManager.setReverbRoomSize(roomSize)
+    fun setReverbDecayTime(decayTimeSec: Float): Boolean = audioEffectsManager.setReverbDecayTime(decayTimeSec)
+    fun setReverbWetDryMix(wetDryMix: Float): Boolean = audioEffectsManager.setReverbWetDryMix(wetDryMix)
+
+    // Spatial Audio Pro
+    fun setSpatialEnabled(enabled: Boolean): Boolean = audioEffectsManager.setSpatialEnabled(enabled)
+    fun selectSpatialPreset(preset: SpatialPreset): Boolean = audioEffectsManager.selectSpatialPreset(preset)
+    fun setStereoWidening3D(enabled: Boolean): Boolean = audioEffectsManager.setStereoWidening3D(enabled)
+    fun setVirtualSurround(enabled: Boolean): Boolean = audioEffectsManager.setVirtualSurround(enabled)
+    fun setStereoWidth(width: Float): Boolean = audioEffectsManager.setStereoWidth(width)
+    fun setSpatialDepth(depth: Float): Boolean = audioEffectsManager.setSpatialDepth(depth)
+    fun setSpatialBalance(balance: Float): Boolean = audioEffectsManager.setSpatialBalance(balance)
+    fun setSpatialIntensity(intensity: Float): Boolean = audioEffectsManager.setSpatialIntensity(intensity)
+
+    // Fade In / Fade Out
+    fun setGlobalFadeConfig(config: TrackFadeConfig) = audioEffectsManager.setGlobalFadeConfig(config)
+    fun setTrackFadeOverride(songId: Long, config: TrackFadeConfig): Boolean =
+        audioEffectsManager.setTrackFadeOverride(songId, config)
+    fun clearTrackFadeOverride(songId: Long) = audioEffectsManager.clearTrackFadeOverride(songId)
+
+    fun previewFade(config: TrackFadeConfig) {
+        val inSec = if (config.fadeInEnabled) config.fadeInSeconds.coerceAtLeast(1.0f) else 2.0f
+        val outSec = if (config.fadeOutEnabled) config.fadeOutSeconds.coerceAtLeast(1.0f) else 2.5f
+        audioPlayerManager.previewTrackFade(fadeInSeconds = inSec, fadeOutSeconds = outSec)
+    }
+
+    // Premium preview entitlement & reset
+    fun setPremiumPreviewUnlocked(unlocked: Boolean) =
+        audioEffectsManager.setPremiumPreviewUnlocked(unlocked)
+
+    fun resetAllEffects() = audioEffectsManager.resetAllEffects()
+}

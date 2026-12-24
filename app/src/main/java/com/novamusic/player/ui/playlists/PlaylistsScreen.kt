@@ -521,7 +521,8 @@ fun PlaylistDetailScreen(
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(20.dp),
                         highlighted = isCurrent,
-                        elevation = if (isCurrent) 12.dp else 4.dp,
+                        elevation = 0.dp,
+                        glassOpacity = if (isCurrent) 1f else 0.72f,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         onClick = { viewModel.playPlaylist(songs, index, false) },
                         onLongClick = { optionsSong = song }
@@ -542,7 +543,7 @@ fun PlaylistDetailScreen(
                                     contentDescription = song.album,
                                     modifier = Modifier.size(48.dp),
                                     shape = RoundedCornerShape(12.dp),
-                                    shadowElevation = 8.dp
+                                    shadowElevation = 0.dp
                                 )
                                 if (isCurrent) {
                                     Box(

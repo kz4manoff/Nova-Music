@@ -24,7 +24,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -69,7 +68,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -204,15 +202,23 @@ fun SongListItem(
     highResArtwork: Boolean = true
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    val hapticEnabled = LocalHapticEnabled.current
-    val haptic = LocalHapticFeedback.current
     val favScale by animateFloatAsState(
         targetValue = if (isFavorite) 1.18f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
         label = "row_fav_scale"
     )
 
-    val rowContent: @Composable () -> Unit = {
+    LiquidGlassSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(20.dp),
+        highlighted = isCurrentSong,
+        elevation = 0.dp,
+        glassOpacity = if (isCurrentSong) 1f else 0.72f,
+        onClick = onClick,
+        onLongClick = onLongClick
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -225,7 +231,7 @@ fun SongListItem(
                     contentDescription = song.album,
                     modifier = Modifier.size(52.dp),
                     shape = RoundedCornerShape(13.dp),
-                    shadowElevation = if (isCurrentSong) 14.dp else 6.dp,
+                    shadowElevation = 0.dp,
                     highRes = highResArtwork
                 )
                 if (isCurrentSong) {
@@ -300,44 +306,6 @@ fun SongListItem(
                     modifier = Modifier.size(19.dp)
                 )
             }
-        }
-    }
-
-    if (isCurrentSong) {
-        LiquidGlassSurface(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            shape = RoundedCornerShape(20.dp),
-            highlighted = true,
-            elevation = 14.dp,
-            onClick = onClick,
-            onLongClick = onLongClick
-        ) {
-            rowContent()
-        }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = {
-                        if (hapticEnabled) {
-                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
-                        }
-                        onLongClick()
-                    }
-                )
-        ) {
-            rowContent()
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 76.dp, end = 12.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
-            )
         }
     }
 }

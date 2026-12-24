@@ -49,12 +49,14 @@ import com.novamusic.player.AppContainer
 import com.novamusic.player.MainActivity
 import com.novamusic.player.NovaMusicApplication
 import com.novamusic.player.R
+import com.novamusic.player.audio.NovaAudioEffectsProcessor
 import com.novamusic.player.audio.PlaybackSourcePolicy
 import com.novamusic.player.audio.SmartShuffleEngine
 import com.novamusic.player.audio.SmartSilenceAudioProcessor
 import com.novamusic.player.audio.SmartSilenceAudioProcessorChain
 import com.novamusic.player.audio.SmartSilenceConfig
 import com.novamusic.player.audio.StreamingRetryPolicy
+import com.novamusic.player.audio.TrackFadeEngine
 import com.novamusic.player.audio.TrackTransitionEngine
 import com.novamusic.player.audio.WakeLockKind
 import com.novamusic.player.data.model.AudioFocusBehavior
@@ -84,12 +86,14 @@ class MusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var primarySilenceProcessor: SmartSilenceAudioProcessor
+    private lateinit var primaryEffectsProcessor: NovaAudioEffectsProcessor
     private lateinit var sharedAudioAttributes: AudioAttributes
     private lateinit var activePlayerListener: Player.Listener
 
     // Lazy secondary Media3 ExoPlayer deck used ONLY during Smooth Transitions overlap.
     private var standbyPlayer: ExoPlayer? = null
     private var standbySilenceProcessor: SmartSilenceAudioProcessor? = null
+    private var standbyEffectsProcessor: NovaAudioEffectsProcessor? = null
     private var standbyMediaId: String? = null
     private var standbyQueueIndex: Int = C.INDEX_UNSET
     private var standbyListener: Player.Listener? = null
@@ -97,6 +101,11 @@ class MusicService : MediaSessionService() {
     private var transitionMonitorJob: Job? = null
     private var crossfadeAnimJob: Job? = null
     private var isPromotingDeck = false
+
+    // Per-track smooth Fade In / Fade Out state (coordinated with TrackTransitionEngine).
+    private var fadeMonitorJob: Job? = null
+    private var allowFadeInForCurrentTrack: Boolean = true
+    private val fadePreviewController = TrackFadeEngine.FadePreviewController()
 
     @Volatile
     private var currentSettings: AppSettings = AppSettings()
@@ -143,6 +152,8 @@ class MusicService : MediaSessionService() {
         SessionCommand(PlaybackSessionContract.ACTION_WIDGET_NEXT, Bundle.EMPTY)
     private val widgetPreviousCommand =
         SessionCommand(PlaybackSessionContract.ACTION_WIDGET_PREVIOUS, Bundle.EMPTY)
+    private val previewFadeCommand =
+        SessionCommand(PlaybackSessionContract.ACTION_PREVIEW_FADE, Bundle.EMPTY)
 
     private val audioBecomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -166,13 +177,15 @@ class MusicService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val (initialPlayer, initialProcessor) = createConfiguredPlayer(
+        val initialDeck = createConfiguredPlayer(
+            container = container,
             handleAudioFocus = true,
             preferredAudioSessionId = C.AUDIO_SESSION_ID_UNSET,
             isStandbyDeck = false
         )
-        exoPlayer = initialPlayer
-        primarySilenceProcessor = initialProcessor
+        exoPlayer = initialDeck.player
+        primarySilenceProcessor = initialDeck.silenceProcessor
+        primaryEffectsProcessor = initialDeck.effectsProcessor
 
         ContextCompat.registerReceiver(
             this,
@@ -198,6 +211,7 @@ class MusicService : MediaSessionService() {
                     persistCurrentPosition(container)
                     stopWidgetTicker()
                     pauseActiveCrossfade()
+                    stopFadeMonitor()
                 } else {
                     streamRetryAttempts = 0
                     pendingNetworkReconnect = false
@@ -205,6 +219,7 @@ class MusicService : MediaSessionService() {
                     startWidgetTicker(container)
                     resumeActiveCrossfade(container)
                     startTransitionMonitor(container)
+                    startFadeMonitor(container)
                 }
                 val currentSnapshot = exoPlayer.currentMediaItem?.let { item ->
                     buildTrackedSnapshot(container, item)
@@ -251,6 +266,12 @@ class MusicService : MediaSessionService() {
                     outgoingPositionMs = lastOutgoingPositionMs
                 )
                 lastOutgoingPositionMs = 0L
+                fadePreviewController.cancel()
+                allowFadeInForCurrentTrack = true
+                applyCurrentFadeGain(container)
+                if (exoPlayer.isPlaying) {
+                    startFadeMonitor(container)
+                }
                 publishWidgetSnapshotFromService(container, forceFullUpdate = true)
             }
 
@@ -318,7 +339,13 @@ class MusicService : MediaSessionService() {
                 }
                 if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) {
                     lastOutgoingPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
+                    fadePreviewController.cancel()
+                    allowFadeInForCurrentTrack = true
+                    applyCurrentFadeGain(container)
                 } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    fadePreviewController.cancel()
+                    allowFadeInForCurrentTrack = newPosition.positionMs <= 120L
+                    applyCurrentFadeGain(container)
                     container.listeningTracker.onSeekDiscontinuity(
                         newPositionMs = newPosition.positionMs.coerceAtLeast(0L)
                     )
@@ -413,10 +440,21 @@ class MusicService : MediaSessionService() {
                     stopTransitionMonitor()
                 } else {
                     if (activeTransition == null) {
-                        exoPlayer.volume = masterVolume()
+                        applyCurrentFadeGain(container)
                     }
                     if (exoPlayer.isPlaying) {
                         startTransitionMonitor(container)
+                    }
+                }
+            }
+        }
+
+        serviceScope.launch {
+            container.audioEffectsManager.state.collectLatest {
+                if (::exoPlayer.isInitialized && activeTransition == null && !fadePreviewController.active) {
+                    applyCurrentFadeGain(container)
+                    if (exoPlayer.isPlaying) {
+                        startFadeMonitor(container)
                     }
                 }
             }
@@ -445,6 +483,7 @@ class MusicService : MediaSessionService() {
                     .add(widgetPlayPauseCommand)
                     .add(widgetNextCommand)
                     .add(widgetPreviousCommand)
+                    .add(previewFadeCommand)
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
@@ -491,6 +530,22 @@ class MusicService : MediaSessionService() {
                             action = customCommand.customAction,
                             container = container
                         )
+                    }
+
+                    PlaybackSessionContract.ACTION_PREVIEW_FADE -> {
+                        if (::exoPlayer.isInitialized && exoPlayer.mediaItemCount > 0 && activeTransition == null) {
+                            val inSec = args.getFloat(PlaybackSessionContract.EXTRA_FADE_PREVIEW_IN_SEC, 2.0f)
+                            val outSec = args.getFloat(PlaybackSessionContract.EXTRA_FADE_PREVIEW_OUT_SEC, 2.5f)
+                            fadePreviewController.start(fadeOutSeconds = outSec, fadeInSeconds = inSec)
+                            if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
+                                if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                                    exoPlayer.prepare()
+                                }
+                                exoPlayer.play()
+                            }
+                            startFadeMonitor(container)
+                        }
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)
@@ -646,7 +701,11 @@ class MusicService : MediaSessionService() {
         )
         stopWidgetTicker()
         stopTransitionMonitor()
+        stopFadeMonitor()
         cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = false)
+        if (::primaryEffectsProcessor.isInitialized) {
+            container.audioEffectsManager.unregisterProcessor(primaryEffectsProcessor)
+        }
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(audioBecomingNoisyReceiver) }
             noisyReceiverRegistered = false
@@ -690,13 +749,30 @@ class MusicService : MediaSessionService() {
             scope = settings.smartSilenceScope
         )
 
+    private data class ConfiguredDeck(
+        val player: ExoPlayer,
+        val silenceProcessor: SmartSilenceAudioProcessor,
+        val effectsProcessor: NovaAudioEffectsProcessor
+    )
+
     private fun createConfiguredPlayer(
+        container: AppContainer,
         handleAudioFocus: Boolean,
         preferredAudioSessionId: Int,
         isStandbyDeck: Boolean
-    ): Pair<ExoPlayer, SmartSilenceAudioProcessor> {
+    ): ConfiguredDeck {
         val silenceProcessor = SmartSilenceAudioProcessor(buildSilenceConfig())
-        val processorChain = SmartSilenceAudioProcessorChain(smartSilenceProcessor = silenceProcessor)
+        val fxState = container.audioEffectsManager.state.value
+        val effectsProcessor = NovaAudioEffectsProcessor(
+            initialReverb = fxState.reverb,
+            initialSpatial = fxState.spatial,
+            initialEnabled = fxState.isPremiumUnlocked
+        )
+        container.audioEffectsManager.registerProcessor(effectsProcessor, isPrimary = !isStandbyDeck)
+        val processorChain = SmartSilenceAudioProcessorChain(
+            smartSilenceProcessor = silenceProcessor,
+            audioEffectsProcessor = effectsProcessor
+        )
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -745,7 +821,99 @@ class MusicService : MediaSessionService() {
         if (preferredAudioSessionId != C.AUDIO_SESSION_ID_UNSET && preferredAudioSessionId > 0) {
             runCatching { player.setAudioSessionId(preferredAudioSessionId) }
         }
-        return player to silenceProcessor
+        return ConfiguredDeck(player, silenceProcessor, effectsProcessor)
+    }
+
+    private fun resolveCurrentTrackFadeConfig(container: AppContainer) =
+        container.audioEffectsManager.resolveFadeForTrack(exoPlayer.currentMediaItem?.mediaId?.toLongOrNull())
+
+    private fun applyCurrentFadeGain(container: AppContainer) {
+        if (!::exoPlayer.isInitialized || activeTransition != null || fadePreviewController.active) return
+        val fadeConfig = resolveCurrentTrackFadeConfig(container)
+        val durationMs = exoPlayer.duration.takeIf { it > 0L }
+            ?: exoPlayer.currentMediaItem?.let { resolveSongForMediaItem(container, it).durationMs }
+            ?: 0L
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val gain = TrackFadeEngine.computeTrackFadeGain(
+            config = fadeConfig,
+            positionMs = posMs,
+            durationMs = durationMs,
+            allowFadeInForCurrentStart = allowFadeInForCurrentTrack,
+            isCrossfadeActive = false
+        )
+        exoPlayer.volume = (masterVolume() * gain).coerceIn(0f, 1f)
+    }
+
+    private fun startFadeMonitor(container: AppContainer) {
+        if (fadeMonitorJob?.isActive == true) return
+        fadeMonitorJob = serviceScope.launch {
+            var lastTickMs = SystemClock.elapsedRealtime()
+            while (isActive && ::exoPlayer.isInitialized) {
+                val nowMs = SystemClock.elapsedRealtime()
+                val deltaMs = (nowMs - lastTickMs).coerceIn(0L, 120L)
+                lastTickMs = nowMs
+
+                if (!exoPlayer.isPlaying) {
+                    if (!fadePreviewController.active) {
+                        break
+                    }
+                    delay(TrackFadeEngine.TICK_INTERVAL_MS)
+                    continue
+                }
+
+                // Dual-deck crossfade takes full ownership of volume when active.
+                if (activeTransition != null) {
+                    fadePreviewController.cancel()
+                    delay(TrackFadeEngine.TICK_INTERVAL_MS * 3)
+                    continue
+                }
+
+                if (fadePreviewController.active) {
+                    val previewGain = fadePreviewController.advance(deltaMs)
+                    exoPlayer.volume = (masterVolume() * previewGain).coerceIn(0f, 1f)
+                    delay(TrackFadeEngine.TICK_INTERVAL_MS)
+                    continue
+                }
+
+                val fadeConfig = resolveCurrentTrackFadeConfig(container)
+                if (!fadeConfig.hasAnyFadeEnabled) {
+                    exoPlayer.volume = masterVolume()
+                    break
+                }
+
+                val durationMs = exoPlayer.duration.takeIf { it > 0L }
+                    ?: exoPlayer.currentMediaItem?.let { resolveSongForMediaItem(container, it).durationMs }
+                    ?: 0L
+                val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val effectiveInMs = TrackFadeEngine.computeEffectiveFadeMs(
+                    fadeConfig.fadeInEnabled, fadeConfig.fadeInSeconds, durationMs
+                )
+                if (allowFadeInForCurrentTrack && effectiveInMs > 0L && posMs >= effectiveInMs) {
+                    allowFadeInForCurrentTrack = false
+                }
+                val gain = TrackFadeEngine.computeTrackFadeGain(
+                    config = fadeConfig,
+                    positionMs = posMs,
+                    durationMs = durationMs,
+                    allowFadeInForCurrentStart = allowFadeInForCurrentTrack,
+                    isCrossfadeActive = false
+                )
+                exoPlayer.volume = (masterVolume() * gain).coerceIn(0f, 1f)
+
+                val remainingMs = if (durationMs > 0L) (durationMs - posMs).coerceAtLeast(0L) else Long.MAX_VALUE
+                val effectiveOutMs = TrackFadeEngine.computeEffectiveFadeMs(
+                    fadeConfig.fadeOutEnabled, fadeConfig.fadeOutSeconds, durationMs
+                )
+                val nearEdge = (allowFadeInForCurrentTrack && posMs < effectiveInMs + 250L) ||
+                    (effectiveOutMs > 0L && remainingMs < effectiveOutMs + 600L)
+                delay(if (nearEdge) TrackFadeEngine.TICK_INTERVAL_MS else 180L)
+            }
+        }
+    }
+
+    private fun stopFadeMonitor() {
+        fadeMonitorJob?.cancel()
+        fadeMonitorJob = null
     }
 
     private fun startTransitionMonitor(container: AppContainer) {
@@ -906,11 +1074,13 @@ class MusicService : MediaSessionService() {
         releaseStandbyPlayerOnly()
 
         val sharedSessionId = exoPlayer.audioSessionId
-        val (deck, processor) = createConfiguredPlayer(
+        val standbyDeck = createConfiguredPlayer(
+            container = container,
             handleAudioFocus = false,
             preferredAudioSessionId = sharedSessionId,
             isStandbyDeck = true
         )
+        val deck = standbyDeck.player
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 if (!isPromotingDeck) {
@@ -928,7 +1098,8 @@ class MusicService : MediaSessionService() {
         deck.prepare()
 
         standbyPlayer = deck
-        standbySilenceProcessor = processor
+        standbySilenceProcessor = standbyDeck.silenceProcessor
+        standbyEffectsProcessor = standbyDeck.effectsProcessor
         standbyMediaId = nextItem.mediaId
         standbyQueueIndex = nextIndex
         standbyListener = listener
@@ -1033,11 +1204,16 @@ class MusicService : MediaSessionService() {
     private fun releaseStandbyPlayerOnly() {
         val deck = standbyPlayer
         val listener = standbyListener
+        val fxProc = standbyEffectsProcessor
         standbyPlayer = null
         standbySilenceProcessor = null
+        standbyEffectsProcessor = null
         standbyMediaId = null
         standbyQueueIndex = C.INDEX_UNSET
         standbyListener = null
+        if (fxProc != null) {
+            (application as? NovaMusicApplication)?.container?.audioEffectsManager?.unregisterProcessor(fxProc)
+        }
         if (deck != null) {
             if (listener != null) {
                 runCatching { deck.removeListener(listener) }
@@ -1060,8 +1236,10 @@ class MusicService : MediaSessionService() {
     ) {
         val incoming = standbyPlayer ?: return
         val incomingProcessor = standbySilenceProcessor ?: return
+        val incomingEffectsProcessor = standbyEffectsProcessor ?: return
         val incomingListenerToRemove = standbyListener
         val oldPlayer = exoPlayer
+        val oldEffectsProcessor = primaryEffectsProcessor
 
         isPromotingDeck = true
         try {
@@ -1087,6 +1265,7 @@ class MusicService : MediaSessionService() {
             crossfadeAnimJob = null
             standbyPlayer = null
             standbySilenceProcessor = null
+            standbyEffectsProcessor = null
             standbyMediaId = null
             standbyQueueIndex = C.INDEX_UNSET
             standbyListener = null
@@ -1125,6 +1304,9 @@ class MusicService : MediaSessionService() {
             incoming.addListener(activePlayerListener)
             exoPlayer = incoming
             primarySilenceProcessor = incomingProcessor
+            primaryEffectsProcessor = incomingEffectsProcessor
+            container.audioEffectsManager.markPrimaryProcessor(incomingEffectsProcessor)
+            container.audioEffectsManager.unregisterProcessor(oldEffectsProcessor)
 
             // Atomic MediaSession swap keeps notifications, lock screen, widgets & UI connected.
             mediaSession?.setPlayer(incoming)

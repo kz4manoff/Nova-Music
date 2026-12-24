@@ -8,7 +8,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -40,10 +43,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,6 +83,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,7 +140,8 @@ fun LibraryScreen(
     onOpenFolder: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenLyricsForSong: (Song) -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    isActiveTab: Boolean = true
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
@@ -144,6 +152,8 @@ fun LibraryScreen(
     val novaColors = LocalNovaColors.current
 
     var selectedTab by remember { mutableStateOf(LibraryTab.SONGS) }
+    val songsListState = rememberLazyListState()
+    var hasPlayedSongsEntrance by rememberSaveable { mutableStateOf(false) }
     var showSearchBar by remember(initialFocusSearch) { mutableStateOf(initialFocusSearch) }
     var showSortMenu by remember { mutableStateOf(false) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
@@ -350,7 +360,11 @@ fun LibraryScreen(
                         onShuffleAll = { viewModel.playAll(state.songs, shuffle = true) },
                         onSongClick = { song -> viewModel.playSong(song, state.songs) },
                         onFavoriteClick = viewModel::toggleFavorite,
-                        onLongClick = { optionsSong = it }
+                        onLongClick = { optionsSong = it },
+                        listState = songsListState,
+                        isActive = isActiveTab,
+                        hasPlayedEntrance = hasPlayedSongsEntrance,
+                        onEntranceStarted = { hasPlayedSongsEntrance = true }
                     )
                 }
                 LibraryTab.ALBUMS -> {
@@ -546,6 +560,33 @@ private fun LibrarySlidingSegmentBar(
     }
 }
 
+private const val ENTRANCE_STAGGER_ITEM_COUNT = 12
+private const val ENTRANCE_ITEM_DURATION_MS = 320f
+private const val ENTRANCE_STAGGER_STEP_MS = 36f
+private const val ENTRANCE_TOTAL_DURATION_MS =
+    (ENTRANCE_STAGGER_ITEM_COUNT - 1) * ENTRANCE_STAGGER_STEP_MS + ENTRANCE_ITEM_DURATION_MS
+private val LibraryEntranceEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+private fun Modifier.staggeredTrackEntrance(
+    index: Int,
+    progressProvider: (() -> Float)?,
+    maxOffsetPx: Float
+): Modifier = if (progressProvider == null || index >= ENTRANCE_STAGGER_ITEM_COUNT) {
+    this
+} else {
+    this.graphicsLayer {
+        val elapsedMs = progressProvider().coerceIn(0f, 1f) * ENTRANCE_TOTAL_DURATION_MS
+        val startMs = index * ENTRANCE_STAGGER_STEP_MS
+        val raw = ((elapsedMs - startMs) / ENTRANCE_ITEM_DURATION_MS).coerceIn(0f, 1f)
+        val eased = LibraryEntranceEasing.transform(raw)
+        alpha = eased
+        translationY = maxOffsetPx * (1f - eased)
+        val scale = 0.972f + (0.028f * eased)
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 @Composable
 private fun SongsListContent(
     songs: List<Song>,
@@ -558,9 +599,58 @@ private fun SongsListContent(
     onShuffleAll: () -> Unit,
     onSongClick: (Song) -> Unit,
     onFavoriteClick: (Long) -> Unit,
-    onLongClick: (Song) -> Unit
+    onLongClick: (Song) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    isActive: Boolean = true,
+    hasPlayedEntrance: Boolean? = null,
+    onEntranceStarted: () -> Unit = {}
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val maxOffsetPx = with(LocalDensity.current) { 18.dp.toPx() }
+    var localHasPlayedEntrance by rememberSaveable { mutableStateOf(false) }
+    val entranceAlreadyPlayed = hasPlayedEntrance ?: localHasPlayedEntrance
+    val entranceProgress = remember {
+        Animatable(if (reducedMotion || entranceAlreadyPlayed) 1f else 0f)
+    }
+    var isAnimatingEntrance by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isActive, songs.isNotEmpty(), reducedMotion) {
+        if (reducedMotion) {
+            localHasPlayedEntrance = true
+            onEntranceStarted()
+            isAnimatingEntrance = false
+            if (entranceProgress.value != 1f) entranceProgress.snapTo(1f)
+        } else if (isActive && songs.isNotEmpty() && !entranceAlreadyPlayed) {
+            localHasPlayedEntrance = true
+            onEntranceStarted()
+            isAnimatingEntrance = true
+            entranceProgress.snapTo(0f)
+            try {
+                entranceProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = ENTRANCE_TOTAL_DURATION_MS.toInt(),
+                        easing = LinearEasing
+                    )
+                )
+            } finally {
+                isAnimatingEntrance = false
+            }
+        } else if (!isActive && entranceAlreadyPlayed) {
+            isAnimatingEntrance = false
+            if (entranceProgress.value < 1f) entranceProgress.snapTo(1f)
+        }
+    }
+
+    val pendingEntrance = !reducedMotion && !entranceAlreadyPlayed && songs.isNotEmpty()
+    val progressProvider: (() -> Float)? = if (!reducedMotion && (isAnimatingEntrance || pendingEntrance)) {
+        { entranceProgress.value }
+    } else {
+        null
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 10.dp,
@@ -629,7 +719,7 @@ private fun SongsListContent(
             }
         }
 
-        items(songs, key = { it.id }) { song ->
+        itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
             SongListItem(
                 song = song,
                 isCurrentSong = song.id == currentSongId,
@@ -638,6 +728,11 @@ private fun SongsListContent(
                 onClick = { onSongClick(song) },
                 onFavoriteClick = { onFavoriteClick(song.id) },
                 onLongClick = { onLongClick(song) },
+                modifier = Modifier.staggeredTrackEntrance(
+                    index = index,
+                    progressProvider = progressProvider,
+                    maxOffsetPx = maxOffsetPx
+                ),
                 highResArtwork = highResArtwork
             )
         }
