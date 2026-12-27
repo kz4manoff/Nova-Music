@@ -181,6 +181,55 @@ class CrossfadeControllerTest {
     }
 
     @Test
+    fun repeatedBufferingStallsAndInitialStallResumeWithoutJumpingOrOvershooting() {
+        val controller = CrossfadeController()
+        val gen = controller.requestPrepare("local1", "remote2", 1, isRemoteIncoming = true)!!
+        assertTrue(controller.markPrepared(gen, 180_000L))
+        assertNotNull(controller.startCrossfade(gen, 5_000L, isManualTrigger = false, nowRealtimeMs = 10_000L))
+
+        // Stall 0: immediately after start, before any active tick
+        val initialStall = controller.tick(gen, 10_400L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(initialStall.isWaitingForBuffer)
+        assertEquals(0f, initialStall.progress, 1e-4f)
+        val recover0 = controller.tick(gen, 13_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(CrossfadeState.CROSSFADING, recover0.state)
+        assertEquals(0f, recover0.progress, 1e-4f)
+
+        // Advance 2s -> 40%
+        val mid1 = controller.tick(gen, 15_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.4f, mid1.progress, 1e-4f)
+
+        // Stall 1 detected 300ms after last active tick -> must still resume at 40%
+        val stall1 = controller.tick(gen, 15_300L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.4f, stall1.progress, 1e-4f)
+        val recover1 = controller.tick(gen, 19_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.4f, recover1.progress, 1e-4f)
+
+        // Advance 1s -> 60%
+        val mid2 = controller.tick(gen, 20_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.6f, mid2.progress, 1e-4f)
+
+        // User pause overlaps with buffering stall -> stays PAUSED and resumes at 60%
+        controller.tick(gen, 20_250L, outgoingIsPlaying = false, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)
+        val combinedStall = controller.tick(gen, 22_000L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(combinedStall.isWaitingForBuffer)
+        assertEquals(0.6f, combinedStall.progress, 1e-4f)
+        val recover2 = controller.tick(gen, 24_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(CrossfadeState.CROSSFADING, recover2.state)
+        assertEquals(0.6f, recover2.progress, 1e-4f)
+
+        // 1.9s after recovery -> still not complete (98%)
+        val almostDone = controller.tick(gen, 25_900L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.98f, almostDone.progress, 1e-4f)
+        assertFalse(almostDone.shouldComplete)
+
+        // 2.0s after recovery -> completes cleanly at 100%
+        val done = controller.tick(gen, 26_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(1f, done.progress, 1e-4f)
+        assertTrue(done.shouldComplete)
+    }
+
+    @Test
     fun unclampedMonotonicClockPreventsScreenOffDrift() {
         val controller = CrossfadeController()
         val gen = controller.requestPrepare("a", "b", 1, isRemoteIncoming = false)!!

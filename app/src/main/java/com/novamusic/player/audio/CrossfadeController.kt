@@ -43,6 +43,7 @@ data class CrossfadeSession(
     val startRealtimeMs: Long = 0L,
     val pauseStartedRealtimeMs: Long = 0L,
     val pausedAccumulatedMs: Long = 0L,
+    val lastElapsedMs: Long = 0L,
     val lastProgress: Float = 0f
 ) {
     enum class PauseReason {
@@ -236,6 +237,7 @@ class CrossfadeController {
             startRealtimeMs = nowRealtimeMs,
             pauseStartedRealtimeMs = 0L,
             pausedAccumulatedMs = 0L,
+            lastElapsedMs = 0L,
             pauseReason = CrossfadeSession.PauseReason.NONE,
             lastProgress = 0f
         )
@@ -329,14 +331,16 @@ class CrossfadeController {
             )
         }
 
-        // Resume clock cleanly after either user pause or buffer recovery.
+        // Resume clock cleanly after either user pause or buffer recovery by anchoring
+        // pausedAccumulatedMs to the exact held active elapsed time (lastElapsedMs).
+        // This guarantees progress never jumps forward for the gap between the previous
+        // active tick and the moment the pause/buffer stall was detected.
         val resumed = if (state == CrossfadeState.PAUSED) {
-            val extraPaused = if (current.pauseStartedRealtimeMs > 0L) {
-                (nowRealtimeMs - current.pauseStartedRealtimeMs).coerceAtLeast(0L)
-            } else 0L
+            val anchoredPausedMs = (nowRealtimeMs - current.startRealtimeMs - current.lastElapsedMs)
+                .coerceAtLeast(current.pausedAccumulatedMs)
             val nextSession = current.copy(
                 pauseStartedRealtimeMs = 0L,
-                pausedAccumulatedMs = current.pausedAccumulatedMs + extraPaused,
+                pausedAccumulatedMs = anchoredPausedMs,
                 pauseReason = CrossfadeSession.PauseReason.NONE
             )
             session = nextSession
@@ -352,7 +356,10 @@ class CrossfadeController {
         val progress = (elapsedMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
         val gains = TrackTransitionEngine.computeEqualPowerGains(progress, masterVolume)
 
-        session = resumed.copy(lastProgress = progress)
+        session = resumed.copy(
+            lastElapsedMs = elapsedMs,
+            lastProgress = progress
+        )
         return CrossfadeTickResult(
             progress = progress,
             gains = gains,
@@ -384,12 +391,11 @@ class CrossfadeController {
     fun resume(nowRealtimeMs: Long): CrossfadeSession? {
         val current = session ?: return null
         if (state != CrossfadeState.PAUSED) return null
-        val extraPaused = if (current.pauseStartedRealtimeMs > 0L) {
-            (nowRealtimeMs - current.pauseStartedRealtimeMs).coerceAtLeast(0L)
-        } else 0L
+        val anchoredPausedMs = (nowRealtimeMs - current.startRealtimeMs - current.lastElapsedMs)
+            .coerceAtLeast(current.pausedAccumulatedMs)
         val resumed = current.copy(
             pauseStartedRealtimeMs = 0L,
-            pausedAccumulatedMs = current.pausedAccumulatedMs + extraPaused,
+            pausedAccumulatedMs = anchoredPausedMs,
             pauseReason = CrossfadeSession.PauseReason.NONE
         )
         session = resumed
