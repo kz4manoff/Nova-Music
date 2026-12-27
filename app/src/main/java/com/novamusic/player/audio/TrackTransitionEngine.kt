@@ -62,6 +62,7 @@ object TrackTransitionEngine {
     const val MIN_EFFECTIVE_CROSSFADE_MS: Long = 600L
     const val MAX_TRACK_FRACTION: Double = 0.35
     const val PREBUFFER_LEAD_MS: Long = 1_800L
+    const val REMOTE_PREBUFFER_LEAD_MS: Long = 6_000L
     const val TICK_INTERVAL_MS: Long = 33L
     const val PREVIEW_MAX_CROSSFADE_MS: Long = 4_000L
 
@@ -187,12 +188,14 @@ object TrackTransitionEngine {
         stopAfterCurrentTrack: Boolean,
         isPlaying: Boolean,
         isAlreadyPreparingOrActive: Boolean,
-        isSameTrack: Boolean = false
+        isSameTrack: Boolean = false,
+        prebufferLeadMs: Long = PREBUFFER_LEAD_MS
     ): Boolean {
         if (!enabled || effectiveCrossfadeMs <= 0L) return false
         if (!hasNextTrack || isRepeatOne || stopAfterCurrentTrack || isSameTrack) return false
         if (!isPlaying || isAlreadyPreparingOrActive) return false
-        return remainingMs in 1L..(effectiveCrossfadeMs + PREBUFFER_LEAD_MS)
+        val safeLeadMs = prebufferLeadMs.coerceAtLeast(0L)
+        return remainingMs in 1L..(effectiveCrossfadeMs + safeLeadMs)
     }
 
     /**

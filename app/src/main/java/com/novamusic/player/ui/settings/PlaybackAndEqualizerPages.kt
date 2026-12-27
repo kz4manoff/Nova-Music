@@ -66,6 +66,7 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.SleepTimerDialog
 import com.novamusic.player.ui.components.audioOutputIcon
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.ProLockBadge
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.utils.FormatUtils
@@ -76,10 +77,13 @@ import kotlin.math.roundToInt
 fun PlaybackSettingsPage(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenStudioPro: () -> Unit = {}
 ) {
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val isProUnlocked = accessState.isProActive
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     NovaSettingsSubpageScaffold(
@@ -98,7 +102,11 @@ fun PlaybackSettingsPage(
                 NovaSectionHeader(
                     title = "Transitions & Loudness",
                     icon = Icons.Rounded.GraphicEq,
-                    trailingBadge = if (settings.smoothTransitionsEnabled) "${settings.crossfadeSeconds}s Fade" else null
+                    trailingBadge = when {
+                        !isProUnlocked -> "Studio PRO"
+                        settings.smoothTransitionsEnabled -> "${settings.crossfadeSeconds}s Fade"
+                        else -> null
+                    }
                 )
                 NovaSettingsCard {
                     NovaSwitchSettingRow(
@@ -106,7 +114,11 @@ fun PlaybackSettingsPage(
                         title = "Gapless Playback",
                         subtitle = "Seamless transitions without silence between album tracks",
                         checked = settings.gaplessPlayback,
-                        onCheckedChange = viewModel::setGaplessPlayback
+                        locked = !isProUnlocked,
+                        onLockedTap = onOpenStudioPro,
+                        onCheckedChange = { checked ->
+                            if (!viewModel.setGaplessPlayback(checked)) onOpenStudioPro()
+                        }
                     )
                     NovaSettingsDivider()
                     NovaSwitchSettingRow(
@@ -118,10 +130,14 @@ fun PlaybackSettingsPage(
                             "Blend track endings into the next song without harsh cuts"
                         },
                         checked = settings.smoothTransitionsEnabled,
-                        onCheckedChange = viewModel::setSmoothTransitionsEnabled
+                        locked = !isProUnlocked,
+                        onLockedTap = onOpenStudioPro,
+                        onCheckedChange = { checked ->
+                            if (!viewModel.setSmoothTransitionsEnabled(checked)) onOpenStudioPro()
+                        }
                     )
                     AnimatedVisibility(
-                        visible = settings.smoothTransitionsEnabled,
+                        visible = settings.smoothTransitionsEnabled && isProUnlocked,
                         enter = expandVertically(tween(220)) + fadeIn(tween(180)),
                         exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
                     ) {
@@ -186,7 +202,11 @@ fun PlaybackSettingsPage(
                 NovaSectionHeader(
                     title = "Smart Silence Removal",
                     icon = Icons.Rounded.SkipNext,
-                    trailingBadge = if (settings.smartSilenceEnabled) settings.smartSilenceSensitivity.label else "Off"
+                    trailingBadge = when {
+                        !isProUnlocked -> "Studio PRO"
+                        settings.smartSilenceEnabled -> settings.smartSilenceSensitivity.label
+                        else -> "Off"
+                    }
                 )
                 NovaSettingsCard {
                     NovaSwitchSettingRow(
@@ -194,10 +214,14 @@ fun PlaybackSettingsPage(
                         title = "Smart Silence Removal",
                         subtitle = "Skip dead air at track edges and long silent gaps while preserving soft vocals and quiet passages",
                         checked = settings.smartSilenceEnabled,
-                        onCheckedChange = viewModel::setSmartSilenceEnabled
+                        locked = !isProUnlocked,
+                        onLockedTap = onOpenStudioPro,
+                        onCheckedChange = { checked ->
+                            if (!viewModel.setSmartSilenceEnabled(checked)) onOpenStudioPro()
+                        }
                     )
                     AnimatedVisibility(
-                        visible = settings.smartSilenceEnabled,
+                        visible = settings.smartSilenceEnabled && isProUnlocked,
                         enter = expandVertically(tween(220)) + fadeIn(tween(180)),
                         exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
                     ) {
@@ -363,9 +387,12 @@ fun AudioEqualizerSettingsPage(
     onOpenFullEqualizer: () -> Unit,
     onOpenAudioEffects: () -> Unit = {},
     onOpenAudioOutput: () -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenStudioPro: () -> Unit = {}
 ) {
     val eqState by viewModel.eqState.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
+    val isProUnlocked = accessState.isProActive
     val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
     val audioRoutingState by viewModel.audioRoutingState.collectAsStateWithLifecycle()
     val accent = MaterialTheme.colorScheme.primary
@@ -450,7 +477,7 @@ fun AudioEqualizerSettingsPage(
                             }
                         }
                         customPresets.forEach { custom ->
-                            val selected = eqState.activePresetName == custom.name
+                            val selected = eqState.activePresetName == custom.name && isProUnlocked
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(14.dp),
                                 highlighted = selected,
@@ -458,16 +485,26 @@ fun AudioEqualizerSettingsPage(
                                 contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
                                 onClick = {
                                     performHaptic()
-                                    viewModel.applyCustomPreset(custom)
+                                    if (!isProUnlocked || !viewModel.applyCustomPreset(custom)) {
+                                        onOpenStudioPro()
+                                    }
                                 }
                             ) {
-                                Text(
-                                    text = "${custom.name} ★",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (selected) accent else MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "${custom.name} ★",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (!isProUnlocked) {
+                                        ProLockBadge()
+                                    }
+                                }
                             }
                         }
                     }
@@ -551,7 +588,9 @@ fun AudioEqualizerSettingsPage(
                                     valueLabel = String.format(Locale.US, "%+.1f dB", eqState.preampGainDb),
                                     value = eqState.preampGainDb,
                                     valueRange = -12f..12f,
-                                    onValueChange = viewModel::setPreampGain
+                                    locked = !isProUnlocked,
+                                    onLockedTap = onOpenStudioPro,
+                                    onValueChange = { if (!viewModel.setPreampGain(it)) onOpenStudioPro() }
                                 )
                             }
                             eqState.bands.forEach { band ->
@@ -602,7 +641,11 @@ fun AudioEqualizerSettingsPage(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                NovaSectionHeader(title = "Bass Boost, Virtualizer & Effects", icon = Icons.Rounded.SurroundSound)
+                NovaSectionHeader(
+                    title = "Bass Boost, Virtualizer & Effects",
+                    icon = Icons.Rounded.SurroundSound,
+                    trailingBadge = if (!isProUnlocked) "Studio PRO" else null
+                )
                 NovaSettingsCard {
                     NovaGlassSliderRow(
                         icon = Icons.Rounded.GraphicEq,
@@ -612,7 +655,9 @@ fun AudioEqualizerSettingsPage(
                         value = eqState.bassBoostStrength.toFloat(),
                         valueRange = 0f..1000f,
                         enabled = eqState.bassBoostSupported,
-                        onValueChange = { viewModel.setBassBoost(it.roundToInt()) }
+                        locked = !isProUnlocked,
+                        onLockedTap = onOpenStudioPro,
+                        onValueChange = { if (!viewModel.setBassBoost(it.roundToInt())) onOpenStudioPro() }
                     )
                     NovaSettingsDivider()
                     NovaGlassSliderRow(
@@ -623,7 +668,9 @@ fun AudioEqualizerSettingsPage(
                         value = eqState.virtualizerStrength.toFloat(),
                         valueRange = 0f..1000f,
                         enabled = eqState.virtualizerSupported,
-                        onValueChange = { viewModel.setVirtualizer(it.roundToInt()) }
+                        locked = !isProUnlocked,
+                        onLockedTap = onOpenStudioPro,
+                        onValueChange = { if (!viewModel.setVirtualizer(it.roundToInt())) onOpenStudioPro() }
                     )
                     if (eqState.loudnessSupported) {
                         NovaSettingsDivider()
@@ -634,7 +681,9 @@ fun AudioEqualizerSettingsPage(
                             valueLabel = String.format(Locale.US, "+%.1f dB", eqState.loudnessGainMillibels / 100f),
                             value = eqState.loudnessGainMillibels.toFloat(),
                             valueRange = 0f..1500f,
-                            onValueChange = { viewModel.setLoudnessGain(it.roundToInt()) }
+                            locked = !isProUnlocked,
+                            onLockedTap = onOpenStudioPro,
+                            onValueChange = { if (!viewModel.setLoudnessGain(it.roundToInt())) onOpenStudioPro() }
                         )
                     }
                     NovaSettingsDivider()

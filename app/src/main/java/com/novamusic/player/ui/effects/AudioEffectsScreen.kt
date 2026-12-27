@@ -98,6 +98,7 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.StudioProStatusBanner
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -115,9 +116,12 @@ fun AudioEffectsScreen(
     viewModel: AudioEffectsViewModel,
     onBack: () -> Unit,
     bottomContentPadding: Dp,
-    onOpenAccount: () -> Unit = {}
+    onOpenAccount: () -> Unit = {},
+    onOpenStudioPro: () -> Unit = {}
 ) {
     val fxState by viewModel.effectsState.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
+    val isProUnlocked = accessState.isProActive
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
@@ -155,15 +159,17 @@ fun AudioEffectsScreen(
     val requirePremium: (Boolean) -> Unit = { allowed ->
         if (!allowed) {
             performHaptic()
-            showPremiumDialog = true
+            onOpenStudioPro()
         }
     }
 
     val subtitleText = when {
         fxState.activeEffectCount > 0 ->
             "${fxState.activeEffectCount} active • Real-time PCM DSP"
+        accessState.isFounderPro ->
+            "FOUNDER PRO active • Direct signal"
         fxState.isPremiumUnlocked ->
-            "NOVA Premium ready • Direct signal"
+            "Studio PRO active • Direct signal"
         else ->
             "Real-time Audio Effects Studio"
     }
@@ -213,14 +219,16 @@ fun AudioEffectsScreen(
             )
         }
 
-        // NOVA Premium Status / Upgrade Banner
+        // Studio PRO Status / Upgrade Banner
         item(key = "fx_premium_banner") {
-            PremiumStatusBanner(
-                isPremium = fxState.isPremiumUnlocked,
-                modifier = Modifier.padding(horizontal = 16.dp),
+            StudioProStatusBanner(
+                tier = accessState.tier,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 onClick = {
                     performHaptic()
-                    showPremiumDialog = true
+                    onOpenStudioPro()
                 }
             )
         }
@@ -244,7 +252,7 @@ fun AudioEffectsScreen(
                 onWetDryChange = { requirePremium(viewModel.setReverbWetDryMix(it)) },
                 onLockedTap = {
                     performHaptic()
-                    showPremiumDialog = true
+                    onOpenStudioPro()
                 },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -281,7 +289,7 @@ fun AudioEffectsScreen(
                 onIntensityChange = { requirePremium(viewModel.setSpatialIntensity(it)) },
                 onLockedTap = {
                     performHaptic()
-                    showPremiumDialog = true
+                    onOpenStudioPro()
                 },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -313,26 +321,35 @@ fun AudioEffectsScreen(
             }
 
             SmartCrossfadeCard(
-                enabled = appSettings.smoothTransitionsEnabled,
+                enabled = appSettings.smoothTransitionsEnabled && isProUnlocked,
+                locked = !isProUnlocked,
                 crossfadeSeconds = appSettings.crossfadeSeconds,
                 isPlaying = playerState.isPlaying,
                 visualizerPhase = visualizerPhase,
-                canPreview = canPreviewSmartCrossfade,
-                previewHint = crossfadePreviewHint,
+                canPreview = canPreviewSmartCrossfade && isProUnlocked,
+                previewHint = if (!isProUnlocked) {
+                    "Upgrade to Studio PRO to unlock overlapping dual-deck crossfade"
+                } else {
+                    crossfadePreviewHint
+                },
                 onToggleEnabled = { checked ->
                     performHaptic()
-                    viewModel.setSmartCrossfadeEnabled(checked)
+                    requirePremium(viewModel.setSmartCrossfadeEnabled(checked))
                 },
                 onSelectDuration = { seconds ->
-                    viewModel.setSmartCrossfadeSeconds(seconds)
+                    requirePremium(viewModel.setSmartCrossfadeSeconds(seconds))
                 },
                 onPresetClick = { seconds ->
                     performHaptic()
-                    viewModel.setSmartCrossfadeSeconds(seconds)
+                    requirePremium(viewModel.setSmartCrossfadeSeconds(seconds))
                 },
                 onPreviewClick = {
                     performHaptic()
-                    viewModel.previewSmartCrossfade()
+                    requirePremium(viewModel.previewSmartCrossfade())
+                },
+                onLockedTap = {
+                    performHaptic()
+                    onOpenStudioPro()
                 },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -379,7 +396,7 @@ fun AudioEffectsScreen(
                 },
                 onLockedTap = {
                     performHaptic()
-                    showPremiumDialog = true
+                    onOpenStudioPro()
                 },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -867,6 +884,7 @@ private fun SpatialAudioProCard(
 @Composable
 private fun SmartCrossfadeCard(
     enabled: Boolean,
+    locked: Boolean,
     crossfadeSeconds: Int,
     isPlaying: Boolean,
     visualizerPhase: Float,
@@ -876,6 +894,7 @@ private fun SmartCrossfadeCard(
     onSelectDuration: (Int) -> Unit,
     onPresetClick: (Int) -> Unit,
     onPreviewClick: () -> Unit,
+    onLockedTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val novaColors = LocalNovaColors.current
@@ -891,8 +910,8 @@ private fun SmartCrossfadeCard(
     LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(26.dp),
-        highlighted = enabled,
-        accentTint = if (enabled) NovaRedPrimary else null,
+        highlighted = enabled && !locked,
+        accentTint = if (enabled && !locked) NovaRedPrimary else null,
         elevation = 10.dp,
         contentPadding = PaddingValues(18.dp)
     ) {
@@ -900,19 +919,19 @@ private fun SmartCrossfadeCard(
             EffectSectionHeader(
                 icon = Icons.Rounded.SwapHoriz,
                 title = "Smart Crossfade",
-                subtitle = if (enabled) {
+                subtitle = if (enabled && !locked) {
                     "${displaySeconds}s equal-power overlap • Auto & Next"
                 } else {
                     "Genuine dual-deck overlapping transitions"
                 },
-                isPremiumBadge = false,
-                checked = enabled,
+                isPremiumBadge = locked,
+                checked = enabled && !locked,
                 onCheckedChange = onToggleEnabled,
-                onLockedTap = {}
+                onLockedTap = onLockedTap
             )
 
             CrossfadeCurvePreviewCanvas(
-                enabled = enabled,
+                enabled = enabled && !locked,
                 seconds = displaySeconds,
                 isPlaying = isPlaying,
                 visualizerPhase = visualizerPhase,
@@ -920,7 +939,7 @@ private fun SmartCrossfadeCard(
             )
 
             AnimatedVisibility(
-                visible = enabled,
+                visible = enabled && !locked,
                 enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + expandVertically(tween(220)),
                 exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)) + shrinkVertically(tween(180))
             ) {
@@ -937,7 +956,7 @@ private fun SmartCrossfadeCard(
                                 title = preset.label,
                                 subtitle = "${preset.seconds}s",
                                 selected = activePreset == preset,
-                                locked = false,
+                                locked = locked,
                                 onClick = {
                                     sliderValue = preset.seconds.toFloat()
                                     onPresetClick(preset.seconds)

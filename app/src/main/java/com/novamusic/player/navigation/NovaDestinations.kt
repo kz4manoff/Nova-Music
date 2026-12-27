@@ -12,6 +12,7 @@ object NovaDestinations {
     const val WRAPPED = "wrapped"
     const val EQUALIZER = "equalizer"
     const val AUDIO_EFFECTS = "audio-effects"
+    const val STUDIO_PRO = "studio-pro"
     const val ACCOUNT = "account"
     const val PROFILE = "account/profile"
     const val CHANGE_PROFILE = "account/change-profile"

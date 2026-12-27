@@ -223,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         val container = (application as NovaMusicApplication).container
         container.audioOutputManager.refreshPermissionsAndDevices()
+        container.authManager.refreshEntitlementOnForeground()
         container.updateManager.onInstallPermissionReturned()
         lifecycleScope.launch {
             container.updateManager.checkIfIntervalElapsed()

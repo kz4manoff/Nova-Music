@@ -79,6 +79,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import com.novamusic.player.auth.AuthUiState
+import com.novamusic.player.auth.SubscriptionTier
+import com.novamusic.player.ui.premium.FounderGoldGlow
+import com.novamusic.player.ui.premium.FounderGoldPrimary
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -322,7 +325,9 @@ private fun ProfileDropdownContent(
 ) {
     val profile = authState.userProfile
     val isSignedIn = authState.isSignedIn
-    val isPremium = authState.isPremiumActive
+    val effectiveTier = authState.effectiveTier
+    val isFounder = effectiveTier == SubscriptionTier.FOUNDER_PRO
+    val isPremium = effectiveTier.isPaidOrFounder
 
     LiquidGlassSurface(
         modifier = Modifier
@@ -331,7 +336,11 @@ private fun ProfileDropdownContent(
         shape = RoundedCornerShape(24.dp),
         opaqueSurface = true,
         highlighted = isPremium,
-        accentTint = if (isPremium) NovaRedPrimary else null,
+        accentTint = when (effectiveTier) {
+            SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary
+            SubscriptionTier.PRO -> NovaRedPrimary
+            SubscriptionTier.FREE -> null
+        },
         elevation = 22.dp,
         contentPadding = PaddingValues(vertical = 10.dp)
     ) {
@@ -374,21 +383,35 @@ private fun ProfileDropdownContent(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (isPremium) NovaRedPrimary.copy(alpha = 0.28f)
-                            else Color.White.copy(alpha = 0.08f)
+                            when (effectiveTier) {
+                                SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary.copy(alpha = 0.28f)
+                                SubscriptionTier.PRO -> NovaRedPrimary.copy(alpha = 0.28f)
+                                SubscriptionTier.FREE -> Color.White.copy(alpha = 0.08f)
+                            }
                         )
                         .border(
                             width = 0.7.dp,
-                            color = if (isPremium) NovaRedGlow.copy(alpha = 0.65f)
-                            else Color.White.copy(alpha = 0.14f),
+                            color = when (effectiveTier) {
+                                SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary.copy(alpha = 0.78f)
+                                SubscriptionTier.PRO -> NovaRedGlow.copy(alpha = 0.65f)
+                                SubscriptionTier.FREE -> Color.White.copy(alpha = 0.14f)
+                            },
                             shape = RoundedCornerShape(8.dp)
                         )
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = if (isPremium) "PRO" else "FREE",
+                        text = when (effectiveTier) {
+                            SubscriptionTier.FOUNDER_PRO -> "FOUNDER"
+                            SubscriptionTier.PRO -> "PRO"
+                            SubscriptionTier.FREE -> "FREE"
+                        },
                         style = NovaMonoTelemetry.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                        color = if (isPremium) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when (effectiveTier) {
+                            SubscriptionTier.FOUNDER_PRO -> FounderGoldGlow
+                            SubscriptionTier.PRO -> Color.White
+                            SubscriptionTier.FREE -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
             }
@@ -414,9 +437,17 @@ private fun ProfileDropdownContent(
             MenuSectionLabel(title = "YOUR NOVA MUSIC")
             MenuActionRow(
                 icon = Icons.Rounded.AutoAwesome,
-                label = "Studio Pro / Premium",
-                iconTint = if (isPremium) NovaRedGlow else null,
-                trailingBadge = if (isPremium) "ACTIVE" else "PRO",
+                label = if (isFounder) "FOUNDER PRO" else if (isPremium) "Studio PRO" else "Upgrade to Studio PRO",
+                iconTint = when {
+                    isFounder -> FounderGoldGlow
+                    isPremium -> NovaRedGlow
+                    else -> null
+                },
+                trailingBadge = when (effectiveTier) {
+                    SubscriptionTier.FOUNDER_PRO -> "FOUNDER"
+                    SubscriptionTier.PRO -> "ACTIVE"
+                    SubscriptionTier.FREE -> "PRO"
+                },
                 trailingBadgeAccent = true,
                 onClick = onOpenStudioPro
             )

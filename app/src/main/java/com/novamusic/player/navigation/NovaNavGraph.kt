@@ -110,6 +110,8 @@ import com.novamusic.player.ui.player.PlayerViewModel
 import com.novamusic.player.ui.playlists.PlaylistDetailScreen
 import com.novamusic.player.ui.playlists.PlaylistsScreen
 import com.novamusic.player.ui.playlists.PlaylistsViewModel
+import com.novamusic.player.ui.premium.StudioProScreen
+import com.novamusic.player.ui.premium.StudioProViewModel
 import com.novamusic.player.ui.search.SearchScreen
 import com.novamusic.player.ui.settings.AboutScreen
 import com.novamusic.player.ui.settings.AppUpdatesSettingsPage
@@ -156,6 +158,7 @@ fun NovaMainAppShell(
     val youTubeViewModel: YouTubeViewModel = viewModel(factory = factory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
     val wrappedViewModel: WrappedViewModel = viewModel(factory = factory)
+    val studioProViewModel: StudioProViewModel = viewModel(factory = factory)
 
     val playerState by playerViewModel.playerState.collectAsStateWithLifecycle()
     val audioRoutingState by playerViewModel.audioRoutingState.collectAsStateWithLifecycle()
@@ -272,7 +275,13 @@ fun NovaMainAppShell(
         }
     }
 
-    val profileMenuActions = remember(navController, accountViewModel, reducedMotion) {
+    val openStudioPro: () -> Unit = remember(navController) {
+        {
+            navController.navigate(NovaDestinations.STUDIO_PRO) { launchSingleTop = true }
+        }
+    }
+
+    val profileMenuActions = remember(navController, accountViewModel, reducedMotion, openStudioPro) {
         ProfileMenuActions(
             onViewProfile = {
                 navController.navigate(NovaDestinations.PROFILE) { launchSingleTop = true }
@@ -280,9 +289,7 @@ fun NovaMainAppShell(
             onChangeProfile = {
                 navController.navigate(NovaDestinations.CHANGE_PROFILE) { launchSingleTop = true }
             },
-            onOpenStudioPro = {
-                navController.navigate(NovaDestinations.AUDIO_EFFECTS) { launchSingleTop = true }
-            },
+            onOpenStudioPro = openStudioPro,
             onOpenListeningHistory = {
                 navController.navigate(NovaDestinations.WRAPPED) { launchSingleTop = true }
             },
@@ -756,7 +763,8 @@ fun NovaMainAppShell(
                         EqualizerScreen(
                             viewModel = equalizerViewModel,
                             onBack = { navController.popBackStack() },
-                            bottomContentPadding = miniPlayerHeight
+                            bottomContentPadding = miniPlayerHeight,
+                            onOpenStudioPro = openStudioPro
                         )
                     }
 
@@ -765,7 +773,17 @@ fun NovaMainAppShell(
                             viewModel = audioEffectsViewModel,
                             onBack = { navController.popBackStack() },
                             bottomContentPadding = miniPlayerHeight,
-                            onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) }
+                            onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) },
+                            onOpenStudioPro = openStudioPro
+                        )
+                    }
+
+                    composable(NovaDestinations.STUDIO_PRO) {
+                        StudioProScreen(
+                            viewModel = studioProViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) { launchSingleTop = true } },
+                            bottomContentPadding = miniPlayerHeight
                         )
                     }
 
@@ -773,7 +791,8 @@ fun NovaMainAppShell(
                         AccountScreen(
                             viewModel = accountViewModel,
                             onBack = { navController.popBackStack() },
-                            bottomContentPadding = miniPlayerHeight
+                            bottomContentPadding = miniPlayerHeight,
+                            onOpenStudioPro = openStudioPro
                         )
                     }
 
@@ -834,11 +853,13 @@ fun NovaMainAppShell(
                             onOpenPrivacy = { navController.navigate(NovaDestinations.SETTINGS_PRIVACY) },
                             onOpenAbout = { navController.navigate(NovaDestinations.SETTINGS_ABOUT) },
                             onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) },
+                            onOpenStudioPro = openStudioPro,
                             accountSubtitle = accountState.userProfile?.let { profile ->
                                 profile.email.ifBlank { profile.safeDisplayName }
-                            } ?: "Sign in with Google for cloud sync & Studio Pro",
+                            } ?: "Sign in with Google for cloud sync & Studio PRO",
                             accountBadge = when {
-                                accountState.isPremiumActive -> "Premium"
+                                accountState.isFounderPro -> "FOUNDER PRO"
+                                accountState.isPremiumActive -> "Studio PRO"
                                 accountState.isSignedIn -> "Free"
                                 else -> "Sign In"
                             },
@@ -858,7 +879,8 @@ fun NovaMainAppShell(
                         PlaybackSettingsPage(
                             viewModel = settingsViewModel,
                             onBack = { navController.popBackStack() },
-                            bottomContentPadding = miniPlayerHeight
+                            bottomContentPadding = miniPlayerHeight,
+                            onOpenStudioPro = openStudioPro
                         )
                     }
 
@@ -869,7 +891,8 @@ fun NovaMainAppShell(
                             onOpenFullEqualizer = { navController.navigate(NovaDestinations.EQUALIZER) },
                             onOpenAudioEffects = { navController.navigate(NovaDestinations.AUDIO_EFFECTS) },
                             onOpenAudioOutput = { showAudioOutputSheet = true },
-                            bottomContentPadding = miniPlayerHeight
+                            bottomContentPadding = miniPlayerHeight,
+                            onOpenStudioPro = openStudioPro
                         )
                     }
 

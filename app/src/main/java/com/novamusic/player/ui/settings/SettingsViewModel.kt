@@ -36,6 +36,9 @@ import com.novamusic.player.data.preferences.AppSettings
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.database.entities.CustomPresetEntity
+import com.novamusic.player.premium.PremiumAccessState
+import com.novamusic.player.premium.PremiumFeature
+import com.novamusic.player.premium.PremiumFeatureManager
 import com.novamusic.player.update.AndroidApkInstaller
 import com.novamusic.player.update.FcmDiagnosticsSnapshot
 import com.novamusic.player.update.FcmUpdatePushManager
@@ -68,12 +71,14 @@ class SettingsViewModel(
     private val equalizerManager: EqualizerManager,
     private val audioOutputManager: AudioOutputManager,
     private val updateManager: UpdateManager,
-    private val fcmUpdatePushManager: FcmUpdatePushManager
+    private val fcmUpdatePushManager: FcmUpdatePushManager,
+    private val premiumFeatureManager: PremiumFeatureManager
 ) : ViewModel() {
 
     val appSettings: StateFlow<AppSettings> = preferences.appSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
+    val accessState: StateFlow<PremiumAccessState> = premiumFeatureManager.accessState
     val eqState: StateFlow<EqualizerState> = equalizerManager.state
     val builtInPresets: List<String> = EqualizerManager.BUILT_IN_PRESETS.keys.toList()
     val customPresets: StateFlow<List<CustomPresetEntity>> = repository.customEqualizerPresets
@@ -205,32 +210,60 @@ class SettingsViewModel(
         viewModelScope.launch { preferences.setAudioQuality(quality) }
     }
 
-    fun setGaplessPlayback(enabled: Boolean) {
+    fun setGaplessPlayback(enabled: Boolean): Boolean {
+        if (enabled && !premiumFeatureManager.requireAccess(PremiumFeature.GAPLESS_PLAYBACK)) {
+            return false
+        }
         viewModelScope.launch { preferences.setGaplessPlayback(enabled) }
+        return true
     }
 
-    fun setSmoothTransitionsEnabled(enabled: Boolean) {
+    fun setSmoothTransitionsEnabled(enabled: Boolean): Boolean {
+        if (enabled && !premiumFeatureManager.requireAccess(PremiumFeature.SMART_CROSSFADE)) {
+            return false
+        }
         viewModelScope.launch { preferences.setSmoothTransitionsEnabled(enabled) }
+        return true
     }
 
-    fun setCrossfadeSeconds(seconds: Int) {
+    fun setCrossfadeSeconds(seconds: Int): Boolean {
+        if (!premiumFeatureManager.requireAccess(PremiumFeature.SMART_CROSSFADE)) {
+            return false
+        }
         viewModelScope.launch { preferences.setCrossfadeSeconds(seconds) }
+        return true
     }
 
-    fun setSmartSilenceEnabled(enabled: Boolean) {
+    fun setSmartSilenceEnabled(enabled: Boolean): Boolean {
+        if (enabled && !premiumFeatureManager.requireAccess(PremiumFeature.SMART_SILENCE_SKIP)) {
+            return false
+        }
         viewModelScope.launch { preferences.setSmartSilenceEnabled(enabled) }
+        return true
     }
 
-    fun setSmartSilenceSensitivity(sensitivity: SmartSilenceSensitivity) {
+    fun setSmartSilenceSensitivity(sensitivity: SmartSilenceSensitivity): Boolean {
+        if (!premiumFeatureManager.requireAccess(PremiumFeature.SMART_SILENCE_SKIP)) {
+            return false
+        }
         viewModelScope.launch { preferences.setSmartSilenceSensitivity(sensitivity) }
+        return true
     }
 
-    fun setSmartSilenceMinDurationMs(durationMs: Int) {
+    fun setSmartSilenceMinDurationMs(durationMs: Int): Boolean {
+        if (!premiumFeatureManager.requireAccess(PremiumFeature.SMART_SILENCE_SKIP)) {
+            return false
+        }
         viewModelScope.launch { preferences.setSmartSilenceMinDurationMs(durationMs) }
+        return true
     }
 
-    fun setSmartSilenceScope(scope: SmartSilenceScope) {
+    fun setSmartSilenceScope(scope: SmartSilenceScope): Boolean {
+        if (!premiumFeatureManager.requireAccess(PremiumFeature.SMART_SILENCE_SKIP)) {
+            return false
+        }
         viewModelScope.launch { preferences.setSmartSilenceScope(scope) }
+        return true
     }
 
     fun setReplayGainEnabled(enabled: Boolean) {
@@ -256,9 +289,9 @@ class SettingsViewModel(
     // 4. Sound & Equalizer (Inline DSP controls)
     fun setEqEnabled(enabled: Boolean) = equalizerManager.setEnabled(enabled)
     fun applyBuiltInPreset(presetName: String) = equalizerManager.applyBuiltInPreset(presetName)
-    fun applyCustomPreset(preset: CustomPresetEntity) {
+    fun applyCustomPreset(preset: CustomPresetEntity): Boolean {
         val bands = preset.bandLevelsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
-        equalizerManager.applyCustomPreset(
+        return equalizerManager.applyCustomPreset(
             name = preset.name,
             bandLevelsMillibels = bands,
             bass = preset.bassBoost,
@@ -269,10 +302,10 @@ class SettingsViewModel(
     }
 
     fun setBandLevel(bandIndex: Int, levelMillibels: Int) = equalizerManager.setBandLevel(bandIndex, levelMillibels)
-    fun setBassBoost(strength: Int) = equalizerManager.setBassBoost(strength)
-    fun setVirtualizer(strength: Int) = equalizerManager.setVirtualizer(strength)
-    fun setLoudnessGain(gainMillibels: Int) = equalizerManager.setLoudnessGain(gainMillibels)
-    fun setPreampGain(gainDb: Float) = equalizerManager.setPreampGain(gainDb)
+    fun setBassBoost(strength: Int): Boolean = equalizerManager.setBassBoost(strength)
+    fun setVirtualizer(strength: Int): Boolean = equalizerManager.setVirtualizer(strength)
+    fun setLoudnessGain(gainMillibels: Int): Boolean = equalizerManager.setLoudnessGain(gainMillibels)
+    fun setPreampGain(gainDb: Float): Boolean = equalizerManager.setPreampGain(gainDb)
     fun resetEqualizer() = equalizerManager.resetEqualizer()
 
     // 5. Library & Storage

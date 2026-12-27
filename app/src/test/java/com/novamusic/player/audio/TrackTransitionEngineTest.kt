@@ -251,7 +251,7 @@ class TrackTransitionEngineTest {
                 isAlreadyPreparingOrActive = false
             )
         )
-        // Too early
+        // Too early for local lead window
         assertFalse(
             TrackTransitionEngine.shouldPreBufferNext(
                 enabled = true,
@@ -262,6 +262,20 @@ class TrackTransitionEngineTest {
                 stopAfterCurrentTrack = false,
                 isPlaying = true,
                 isAlreadyPreparingOrActive = false
+            )
+        )
+        // Within remote prebuffer lead window (5000ms + 6000ms = 11000ms)
+        assertTrue(
+            TrackTransitionEngine.shouldPreBufferNext(
+                enabled = true,
+                effectiveCrossfadeMs = 5_000L,
+                remainingMs = 10_500L,
+                hasNextTrack = true,
+                isRepeatOne = false,
+                stopAfterCurrentTrack = false,
+                isPlaying = true,
+                isAlreadyPreparingOrActive = false,
+                prebufferLeadMs = TrackTransitionEngine.REMOTE_PREBUFFER_LEAD_MS
             )
         )
         // Same track blocks both pre-buffer and start

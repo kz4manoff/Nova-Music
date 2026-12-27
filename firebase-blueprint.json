@@ -45,31 +45,155 @@
         },
         "tier": {
           "type": "string",
-          "enum": ["FREE", "PREMIUM"]
+          "enum": ["FREE", "PRO", "FOUNDER_PRO", "PREMIUM"]
         },
         "status": {
           "type": "string",
-          "enum": ["none", "active", "trialing", "grace", "expired", "revoked"]
+          "enum": ["none", "active", "trialing", "grace", "canceled", "on_hold", "expired", "revoked"]
+        },
+        "accessType": {
+          "type": "string",
+          "enum": ["subscription", "temporary", "lifetime"]
         },
         "productId": {
           "type": "string",
           "maxLength": 120
         },
+        "startedAtEpochMs": {
+          "type": "integer"
+        },
         "expiresAtEpochMs": {
           "type": "integer"
+        },
+        "transactionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isAutoRenewing": {
+          "type": "boolean"
         },
         "verifiedAtEpochMs": {
           "type": "integer"
         },
         "source": {
           "type": "string",
-          "enum": ["none", "play_billing_server", "stripe_server", "admin_grant"]
+          "enum": ["none", "play_billing_server", "paypal_server", "founder_grant", "stripe_server", "admin", "admin_grant"]
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
         },
         "serverVerified": {
           "type": "boolean"
         }
       },
       "required": ["uid", "tier", "status", "verifiedAtEpochMs", "source", "serverVerified"]
+    },
+    "PurchaseTransactionRecord": {
+      "title": "PurchaseTransactionRecord",
+      "description": "Server-recorded, sanitized Google Play purchase history entry (raw purchase token never stored). Read-only for the owning user; writable strictly by Cloud Functions Admin SDK.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "purchaseTokenHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isSubscription": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["none", "active", "trialing", "grace", "canceled", "on_hold", "expired", "revoked"]
+        },
+        "startedAtEpochMs": {
+          "type": "integer"
+        },
+        "expiresAtEpochMs": {
+          "type": "integer"
+        },
+        "recordedAtEpochMs": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["play_billing_server", "paypal_server", "founder_grant"]
+        }
+      },
+      "required": ["uid", "transactionId", "productId", "isSubscription", "status", "recordedAtEpochMs", "source"]
+    },
+    "AdminGrantRecord": {
+      "title": "AdminGrantRecord",
+      "description": "Separate audit record for Studio PRO grants/revocations issued from the website Admin Panel. Writable strictly by server Admin SDK.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["grant", "revoke"]
+        },
+        "accessType": {
+          "type": "string",
+          "enum": ["temporary", "lifetime"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["FREE", "PRO", "FOUNDER_PRO"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked", "expired"]
+        },
+        "expiresAtEpochMs": {
+          "type": "integer"
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "recordedAtEpochMs": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "grantId", "action", "tier", "status", "recordedAtEpochMs", "source"]
     },
     "FavoritesDoc": {
       "title": "FavoritesDoc",
@@ -230,7 +354,15 @@
     },
     "/users/{userId}/private/entitlement": {
       "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
-      "description": "Authoritative server-verified Studio Pro entitlement document (owner read-only; server write-only)."
+      "description": "Authoritative server-verified Studio PRO / FOUNDER PRO entitlement document (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/transactions/items/{transactionId}": {
+      "schema": { "$ref": "#/entities/PurchaseTransactionRecord" },
+      "description": "Sanitized PayPal / Google Play purchase transaction history (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/adminGrants/items/{grantId}": {
+      "schema": { "$ref": "#/entities/AdminGrantRecord" },
+      "description": "Audit records for manual Studio PRO grants/revocations from the Admin Panel (separate from PayPal/Play billing)."
     },
     "/users/{userId}/private/favorites": {
       "schema": { "$ref": "#/entities/FavoritesDoc" },

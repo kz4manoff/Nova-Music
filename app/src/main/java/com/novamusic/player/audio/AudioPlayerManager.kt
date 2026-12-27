@@ -26,6 +26,8 @@ import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.data.youtube.YouTubeUrlBuilder
 import com.novamusic.player.data.youtube.YouTubeVideoItem
 import com.novamusic.player.data.youtube.isYouTubeTrack
+import com.novamusic.player.premium.PremiumFeature
+import com.novamusic.player.premium.PremiumFeatureManager
 import com.novamusic.player.service.MusicService
 import com.novamusic.player.service.PlaybackSessionContract
 import com.novamusic.player.widget.NovaWidgetCoordinator
@@ -74,6 +76,9 @@ class AudioPlayerManager(
     private var audioSourceResolver: OnlineAudioSourceResolver? = null
 
     @Volatile
+    private var premiumFeatureManager: PremiumFeatureManager? = null
+
+    @Volatile
     private var youTubePlaybackHandler: ((Song, List<Song>) -> Unit)? = null
 
     @Volatile
@@ -88,6 +93,10 @@ class AudioPlayerManager(
 
     fun bindAudioSourceResolver(resolver: OnlineAudioSourceResolver) {
         audioSourceResolver = resolver
+    }
+
+    fun bindPremiumFeatureManager(manager: PremiumFeatureManager) {
+        premiumFeatureManager = manager
     }
 
     fun bindYouTubeHandlers(
@@ -745,7 +754,9 @@ class AudioPlayerManager(
 
     fun skipToNext() {
         val controller = mediaController ?: return
-        val canSmartCrossfade = currentSettings.smoothTransitionsEnabled &&
+        val crossfadeAllowed = premiumFeatureManager?.canUse(PremiumFeature.SMART_CROSSFADE) ?: false
+        val canSmartCrossfade = crossfadeAllowed &&
+            currentSettings.smoothTransitionsEnabled &&
             currentSettings.crossfadeSeconds > 0 &&
             controller.isPlaying &&
             controller.hasNextMediaItem() &&
@@ -780,12 +791,17 @@ class AudioPlayerManager(
         }
     }
 
-    fun previewSmartCrossfade() {
-        val controller = mediaController ?: return
+    fun previewSmartCrossfade(): Boolean {
+        val manager = premiumFeatureManager
+        if (manager != null && !manager.requireAccess(PremiumFeature.SMART_CROSSFADE)) {
+            return false
+        }
+        val controller = mediaController ?: return false
         controller.sendCustomCommand(
             SessionCommand(PlaybackSessionContract.ACTION_PREVIEW_CROSSFADE, Bundle.EMPTY),
             Bundle.EMPTY
         )
+        return true
     }
 
     fun cyclePlaybackMode() {
@@ -795,11 +811,22 @@ class AudioPlayerManager(
             connect()
             return
         }
-        val nextOptimistic = _playerState.value.playbackMode.next()
-        _playerState.value = _playerState.value.copy(playbackMode = nextOptimistic)
+        val rawNext = _playerState.value.playbackMode.next()
+        val nextMode = if (rawNext == PlaybackMode.SMART_SHUFFLE &&
+            premiumFeatureManager?.canUse(PremiumFeature.SMART_SHUFFLE) != true
+        ) {
+            // Skip Smart Shuffle gracefully during cycling for Free accounts without blocking basic modes.
+            rawNext.next()
+        } else {
+            rawNext
+        }
+        _playerState.value = _playerState.value.copy(playbackMode = nextMode)
         controller.sendCustomCommand(
-            SessionCommand(PlaybackSessionContract.ACTION_CYCLE_PLAYBACK_MODE, Bundle.EMPTY),
-            Bundle.EMPTY
+            SessionCommand(PlaybackSessionContract.ACTION_SET_PLAYBACK_MODE, Bundle.EMPTY),
+            bundleOf(
+                PlaybackSessionContract.EXTRA_PLAYBACK_MODE to nextMode.name,
+                PlaybackSessionContract.EXTRA_RESTORE_ONLY to false
+            )
         )
     }
 
@@ -818,15 +845,25 @@ class AudioPlayerManager(
         restoreOnly: Boolean = false,
         originalQueueIds: List<Long>? = null
     ) {
+        val effectiveMode = if (mode == PlaybackMode.SMART_SHUFFLE &&
+            premiumFeatureManager?.canUse(PremiumFeature.SMART_SHUFFLE) != true
+        ) {
+            if (!restoreOnly) {
+                premiumFeatureManager?.requireAccess(PremiumFeature.SMART_SHUFFLE)
+            }
+            PlaybackMode.SHUFFLE
+        } else {
+            mode
+        }
         val controller = mediaController
         if (controller == null) {
-            pendingPlaybackAction = { setPlaybackMode(mode, restoreOnly, originalQueueIds) }
+            pendingPlaybackAction = { setPlaybackMode(effectiveMode, restoreOnly, originalQueueIds) }
             connect()
             return
         }
-        _playerState.value = _playerState.value.copy(playbackMode = mode)
+        _playerState.value = _playerState.value.copy(playbackMode = effectiveMode)
         val args = bundleOf(
-            PlaybackSessionContract.EXTRA_PLAYBACK_MODE to mode.name,
+            PlaybackSessionContract.EXTRA_PLAYBACK_MODE to effectiveMode.name,
             PlaybackSessionContract.EXTRA_RESTORE_ONLY to restoreOnly
         )
         if (originalQueueIds != null) {

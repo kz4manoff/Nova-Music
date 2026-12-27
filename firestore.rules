@@ -174,11 +174,46 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // SERVER-AUTHORITATIVE PREMIUM ENTITLEMENT:
+    // SERVER-AUTHORITATIVE PREMIUM / FOUNDER PRO ENTITLEMENT:
     // Clients can ONLY read their own entitlement document. Zero client writes allowed.
     match /users/{userId}/private/entitlement {
       allow get: if isOwner(userId);
       allow list, create, update, delete: if false;
+    }
+
+    // SERVER-AUTHORITATIVE PURCHASE TRANSACTIONS:
+    // Owners may read their own sanitized transaction history. Zero client writes allowed.
+    match /users/{userId}/private/transactions/items/{transactionId} {
+      allow get: if isOwner(userId) && isValidId(transactionId);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create, update, delete: if false;
+    }
+
+    // SERVER-AUTHORITATIVE ADMIN PRO GRANT RECORDS (kept strictly separate from PayPal/Play billing).
+    // Zero client writes allowed; only backend Admin SDK can grant or revoke Studio PRO.
+    match /users/{userId}/private/adminGrants/items/{grantId} {
+      allow get: if isOwner(userId) && isValidId(grantId);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create, update, delete: if false;
+    }
+
+    // SERVER-ONLY GOOGLE PLAY TOKEN BINDING INDEX (prevents replay across accounts).
+    // Zero client reads or writes allowed.
+    match /playPurchaseTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // SERVER-ONLY PAYPAL WEBHOOK IDEMPOTENCY & ACCOUNT BINDING INDICES.
+    // Written exclusively by Cloudflare Pages Functions using the Firebase Admin service account.
+    // Zero client reads or writes allowed.
+    match /paypalWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+    match /paypalSubscriptions/{subscriptionId} {
+      allow read, write: if false;
+    }
+    match /paypalPayments/{paymentId} {
+      allow read, write: if false;
     }
 
     match /users/{userId}/private/favorites {

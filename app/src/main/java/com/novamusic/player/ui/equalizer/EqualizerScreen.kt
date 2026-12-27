@@ -85,6 +85,7 @@ import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
+import com.novamusic.player.ui.premium.ProLockBadge
 import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
@@ -99,9 +100,12 @@ import kotlin.math.sin
 fun EqualizerScreen(
     viewModel: EqualizerViewModel,
     onBack: (() -> Unit)? = null,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenStudioPro: () -> Unit = {}
 ) {
     val state by viewModel.eqState.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
+    val isProUnlocked = accessState.isProActive
     val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
     var showSavePresetDialog by remember { mutableStateOf(false) }
 
@@ -137,10 +141,16 @@ fun EqualizerScreen(
                 trailingActions = {
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.BookmarkAdd,
-                        contentDescription = "Save Custom Preset",
+                        contentDescription = if (isProUnlocked) "Save Custom Preset" else "Custom Presets require Studio PRO",
                         size = 38.dp,
                         iconSize = 18.dp,
-                        onClick = { showSavePresetDialog = true }
+                        onClick = {
+                            if (isProUnlocked) {
+                                showSavePresetDialog = true
+                            } else {
+                                onOpenStudioPro()
+                            }
+                        }
                     )
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.RestartAlt,
@@ -243,15 +253,22 @@ fun EqualizerScreen(
                         }
                     }
                     items(customPresets, key = { "custom_${it.id}" }) { custom ->
-                        val isSelected = state.activePresetName == custom.name
+                        val isSelected = state.activePresetName == custom.name && isProUnlocked
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(18.dp),
                             highlighted = isSelected,
                             elevation = if (isSelected) 12.dp else 4.dp,
                             contentPadding = PaddingValues(start = 14.dp, end = 9.dp, top = 9.dp, bottom = 9.dp),
-                            onClick = { viewModel.applyCustomPreset(custom) }
+                            onClick = {
+                                if (!isProUnlocked || !viewModel.applyCustomPreset(custom)) {
+                                    onOpenStudioPro()
+                                }
+                            }
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
                                 Text(
                                     text = custom.name,
                                     style = MaterialTheme.typography.labelLarge.copy(
@@ -259,7 +276,9 @@ fun EqualizerScreen(
                                     ),
                                     color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                if (!isProUnlocked) {
+                                    ProLockBadge(onClick = onOpenStudioPro)
+                                }
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "Delete Preset",
@@ -374,20 +393,31 @@ fun EqualizerScreen(
                 elevation = 18.dp,
                 contentPadding = PaddingValues(18.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = if (!isProUnlocked) Modifier.clickable(onClick = onOpenStudioPro) else Modifier
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Tone & Spatial FX",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            if (!isProUnlocked) {
+                                ProLockBadge(onClick = onOpenStudioPro)
+                            }
+                        }
                         Text(
-                            text = "Tone & Spatial FX",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "DRAG VERTICALLY ↕",
+                            text = if (isProUnlocked) "DRAG VERTICALLY ↕" else "UNLOCK PRO",
                             style = NovaMonoTelemetry.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isProUnlocked) MaterialTheme.colorScheme.onSurfaceVariant else accent
                         )
                     }
 
@@ -401,11 +431,11 @@ fun EqualizerScreen(
                             valueText = if (state.preampSupported) {
                                 String.format(Locale.US, "%+.1fdB", state.preampGainDb)
                             } else "N/A",
-                            enabled = state.isEnabled && state.preampSupported,
+                            enabled = state.isEnabled && state.preampSupported && isProUnlocked,
                             bipolar = true,
                             accentColor = accent,
                             onValueChange = { frac ->
-                                viewModel.setPreampGain(-12f + frac * 24f)
+                                if (!viewModel.setPreampGain(-12f + frac * 24f)) onOpenStudioPro()
                             }
                         )
 
@@ -413,11 +443,11 @@ fun EqualizerScreen(
                             title = "BASS",
                             value = state.bassBoostStrength / 1000f,
                             valueText = if (state.bassBoostSupported) "${state.bassBoostStrength / 10}%" else "N/A",
-                            enabled = state.isEnabled && state.bassBoostSupported,
+                            enabled = state.isEnabled && state.bassBoostSupported && isProUnlocked,
                             bipolar = false,
                             accentColor = accent,
                             onValueChange = { frac ->
-                                viewModel.setBassBoost((frac * 1000f).roundToInt())
+                                if (!viewModel.setBassBoost((frac * 1000f).roundToInt())) onOpenStudioPro()
                             }
                         )
                     }
@@ -430,11 +460,11 @@ fun EqualizerScreen(
                             title = "STEREO",
                             value = state.virtualizerStrength / 1000f,
                             valueText = if (state.virtualizerSupported) "${state.virtualizerStrength / 10}%" else "N/A",
-                            enabled = state.isEnabled && state.virtualizerSupported,
+                            enabled = state.isEnabled && state.virtualizerSupported && isProUnlocked,
                             bipolar = false,
                             accentColor = accent,
                             onValueChange = { frac ->
-                                viewModel.setVirtualizer((frac * 1000f).roundToInt())
+                                if (!viewModel.setVirtualizer((frac * 1000f).roundToInt())) onOpenStudioPro()
                             }
                         )
 
@@ -444,11 +474,11 @@ fun EqualizerScreen(
                             valueText = if (state.loudnessSupported) {
                                 "+${String.format(Locale.US, "%.1fdB", state.loudnessGainMillibels / 100f)}"
                             } else "N/A",
-                            enabled = state.isEnabled && state.loudnessSupported,
+                            enabled = state.isEnabled && state.loudnessSupported && isProUnlocked,
                             bipolar = false,
                             accentColor = accent,
                             onValueChange = { frac ->
-                                viewModel.setLoudnessGain((frac * 1500f).roundToInt())
+                                if (!viewModel.setLoudnessGain((frac * 1500f).roundToInt())) onOpenStudioPro()
                             }
                         )
                     }

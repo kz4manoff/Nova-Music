@@ -15,6 +15,9 @@ import com.novamusic.player.auth.NovaAuthManager
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.preferences.AppSettings
 import com.novamusic.player.data.preferences.PreferencesRepository
+import com.novamusic.player.premium.PremiumAccessState
+import com.novamusic.player.premium.PremiumFeature
+import com.novamusic.player.premium.PremiumFeatureManager
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -24,10 +27,12 @@ class AudioEffectsViewModel(
     private val audioEffectsManager: AudioEffectsManager,
     private val audioPlayerManager: AudioPlayerManager,
     private val preferencesRepository: PreferencesRepository,
-    private val authManager: NovaAuthManager
+    private val authManager: NovaAuthManager,
+    private val premiumFeatureManager: PremiumFeatureManager
 ) : ViewModel() {
 
     val effectsState: StateFlow<AudioEffectsState> = audioEffectsManager.state
+    val accessState: StateFlow<PremiumAccessState> = premiumFeatureManager.accessState
     val playerState: StateFlow<PlayerUiState> = audioPlayerManager.playerState
     val authState: StateFlow<AuthUiState> = authManager.uiState
     val appSettings: StateFlow<AppSettings> = preferencesRepository.appSettings
@@ -69,22 +74,30 @@ class AudioEffectsViewModel(
         audioPlayerManager.previewTrackFade(fadeInSeconds = inSec, fadeOutSeconds = outSec)
     }
 
-    // Smart Crossfade (persisted via shared PreferencesRepository keys)
-    fun setSmartCrossfadeEnabled(enabled: Boolean) {
+    // Smart Crossfade (Studio PRO — persisted via shared PreferencesRepository keys)
+    fun setSmartCrossfadeEnabled(enabled: Boolean): Boolean {
+        if (enabled && !premiumFeatureManager.requireAccess(PremiumFeature.SMART_CROSSFADE)) {
+            return false
+        }
         viewModelScope.launch {
             preferencesRepository.setSmoothTransitionsEnabled(enabled)
         }
+        return true
     }
 
-    fun setSmartCrossfadeSeconds(seconds: Int) {
+    fun setSmartCrossfadeSeconds(seconds: Int): Boolean {
+        if (!premiumFeatureManager.requireAccess(PremiumFeature.SMART_CROSSFADE)) {
+            return false
+        }
         viewModelScope.launch {
             val clamped = TrackTransitionEngine.clampCrossfadeSeconds(seconds)
             preferencesRepository.setCrossfadeSeconds(clamped)
         }
+        return true
     }
 
-    fun previewSmartCrossfade() {
-        audioPlayerManager.previewSmartCrossfade()
+    fun previewSmartCrossfade(): Boolean {
+        return audioPlayerManager.previewSmartCrossfade()
     }
 
     // Server-verified entitlement refresh (never grants Premium locally)

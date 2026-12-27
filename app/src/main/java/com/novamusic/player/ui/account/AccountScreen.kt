@@ -98,6 +98,9 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.FounderGoldGlow
+import com.novamusic.player.ui.premium.FounderGoldPrimary
+import com.novamusic.player.ui.premium.MembershipTierBadge
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -111,7 +114,8 @@ import java.util.Locale
 fun AccountScreen(
     viewModel: AccountViewModel,
     onBack: () -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenStudioPro: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -217,7 +221,11 @@ fun AccountScreen(
                         },
                         onManageSubscription = {
                             performHaptic()
-                            viewModel.openManageSubscriptions(context)
+                            if (uiState.isPremiumActive) {
+                                viewModel.openManageSubscriptions(context)
+                            } else {
+                                onOpenStudioPro()
+                            }
                         },
                         onRestorePurchases = {
                             performHaptic()
@@ -388,8 +396,9 @@ private fun SignedInAccountContent(
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isPremium = uiState.isPremiumActive
-    val tier = if (isPremium) SubscriptionTier.PREMIUM else SubscriptionTier.FREE
+    val tier = uiState.effectiveTier
+    val isFounder = tier == SubscriptionTier.FOUNDER_PRO
+    val isPremium = tier.isPaidOrFounder
     val createdDateLabel = remember(profile.createdAtEpochMs) {
         formatAccountDate(profile.createdAtEpochMs)
     }
@@ -406,7 +415,11 @@ private fun SignedInAccountContent(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
             highlighted = isPremium,
-            accentTint = if (isPremium) NovaRedPrimary else null,
+            accentTint = when {
+                isFounder -> FounderGoldPrimary
+                isPremium -> NovaRedPrimary
+                else -> null
+            },
             elevation = 12.dp,
             contentPadding = PaddingValues(20.dp)
         ) {
@@ -437,7 +450,7 @@ private fun SignedInAccountContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        MembershipStatusBadge(tier = tier, serverVerified = uiState.entitlement.isServerVerified)
+                        MembershipTierBadge(tier = tier, serverVerified = uiState.entitlement.isServerVerified)
                     }
                 }
 
@@ -537,15 +550,19 @@ private fun SignedInAccountContent(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isPremium) "Studio Pro Active" else "NOVA Free Plan",
+                            text = when (tier) {
+                                SubscriptionTier.FOUNDER_PRO -> "FOUNDER PRO Active"
+                                SubscriptionTier.PRO -> "Studio PRO Active"
+                                SubscriptionTier.FREE -> "NOVA Free Plan"
+                            },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (isPremium) {
-                                "Verified for your Firebase UID across all devices"
-                            } else {
-                                "Entitlements are verified on the server by Google account UID"
+                            text = when (tier) {
+                                SubscriptionTier.FOUNDER_PRO -> "Permanent Founder PRO entitlement verified for your Firebase UID"
+                                SubscriptionTier.PRO -> "Verified for your Firebase UID across all devices"
+                                SubscriptionTier.FREE -> "Entitlements are verified on the server by Google account UID"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -553,34 +570,36 @@ private fun SignedInAccountContent(
                     }
                 }
 
-                LiquidGlassButton(
-                    onClick = onManageSubscription,
-                    highlighted = !isPremium,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                if (!isFounder) {
+                    LiquidGlassButton(
+                        onClick = onManageSubscription,
+                        highlighted = !isPremium,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ManageAccounts,
-                            contentDescription = null,
-                            tint = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Manage Subscription",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = null,
-                            tint = if (!isPremium) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ManageAccounts,
+                                contentDescription = null,
+                                tint = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isPremium) "Manage Subscription" else "Upgrade to Studio PRO",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = if (!isPremium) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
 
@@ -905,36 +924,7 @@ private fun MembershipStatusBadge(
     tier: SubscriptionTier,
     serverVerified: Boolean
 ) {
-    val isPremium = tier == SubscriptionTier.PREMIUM
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (isPremium) NovaRedPrimary.copy(alpha = 0.28f)
-                else Color.White.copy(alpha = 0.08f)
-            )
-            .border(
-                width = 0.8.dp,
-                color = if (isPremium) NovaRedPrimary.copy(alpha = 0.72f)
-                else Color.White.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Icon(
-            imageVector = if (isPremium) Icons.Rounded.AutoAwesome else Icons.Rounded.Shield,
-            contentDescription = null,
-            tint = if (isPremium) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(12.dp)
-        )
-        Text(
-            text = if (isPremium) "PREMIUM" else if (serverVerified) "FREE PLAN" else "FREE (UNVERIFIED)",
-            style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-            color = if (isPremium) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    MembershipTierBadge(tier = tier, serverVerified = serverVerified)
 }
 
 @Composable

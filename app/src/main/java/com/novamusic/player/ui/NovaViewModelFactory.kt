@@ -11,6 +11,7 @@ import com.novamusic.player.ui.home.HomeViewModel
 import com.novamusic.player.ui.library.LibraryViewModel
 import com.novamusic.player.ui.player.PlayerViewModel
 import com.novamusic.player.ui.playlists.PlaylistsViewModel
+import com.novamusic.player.ui.premium.StudioProViewModel
 import com.novamusic.player.ui.settings.SettingsViewModel
 import com.novamusic.player.ui.wrapped.WrappedViewModel
 import com.novamusic.player.ui.youtube.YouTubeViewModel
@@ -26,6 +27,13 @@ class NovaViewModelFactory(
                     authManager = container.authManager,
                     musicRepository = container.musicRepository,
                     wrappedRepository = container.wrappedRepository
+                ) as T
+            }
+            modelClass.isAssignableFrom(StudioProViewModel::class.java) -> {
+                StudioProViewModel(
+                    authManager = container.authManager,
+                    premiumFeatureManager = container.premiumFeatureManager,
+                    billingManager = container.playBillingManager
                 ) as T
             }
             modelClass.isAssignableFrom(HomeViewModel::class.java) -> {
@@ -44,14 +52,19 @@ class NovaViewModelFactory(
                 ) as T
             }
             modelClass.isAssignableFrom(EqualizerViewModel::class.java) -> {
-                EqualizerViewModel(container.equalizerManager, container.musicRepository) as T
+                EqualizerViewModel(
+                    equalizerManager = container.equalizerManager,
+                    repository = container.musicRepository,
+                    premiumFeatureManager = container.premiumFeatureManager
+                ) as T
             }
             modelClass.isAssignableFrom(AudioEffectsViewModel::class.java) -> {
                 AudioEffectsViewModel(
                     container.audioEffectsManager,
                     container.audioPlayerManager,
                     container.preferencesRepository,
-                    container.authManager
+                    container.authManager,
+                    container.premiumFeatureManager
                 ) as T
             }
             modelClass.isAssignableFrom(PlaylistsViewModel::class.java) -> {
@@ -88,7 +101,8 @@ class NovaViewModelFactory(
                     equalizerManager = container.equalizerManager,
                     audioOutputManager = container.audioOutputManager,
                     updateManager = container.updateManager,
-                    fcmUpdatePushManager = container.fcmUpdatePushManager
+                    fcmUpdatePushManager = container.fcmUpdatePushManager,
+                    premiumFeatureManager = container.premiumFeatureManager
                 ) as T
             }
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

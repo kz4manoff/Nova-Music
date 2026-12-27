@@ -106,6 +106,7 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.ProLockBadge
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 
@@ -435,35 +436,53 @@ fun NovaSwitchSettingRow(
     subtitle: String? = null,
     checked: Boolean,
     enabled: Boolean = true,
+    locked: Boolean = false,
+    onLockedTap: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val novaColors = LocalNovaColors.current
     val performHaptic = rememberNovaHaptic()
+    val effectiveChecked = checked && !locked
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) {
+            .clickable(enabled = enabled || locked) {
                 performHaptic()
-                onCheckedChange(!checked)
+                if (locked) {
+                    onLockedTap?.invoke()
+                } else {
+                    onCheckedChange(!checked)
+                }
             }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SettingIconTile(
             icon = icon,
-            tint = if (checked && enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-            highlighted = checked && enabled,
+            tint = if (effectiveChecked && enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            highlighted = effectiveChecked && enabled,
             recessedBg = novaColors.recessedSurface
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (locked) {
+                    ProLockBadge(onClick = onLockedTap)
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -476,9 +495,11 @@ fun NovaSwitchSettingRow(
         }
         Spacer(modifier = Modifier.width(12.dp))
         NovaGlassSwitch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange
+            checked = effectiveChecked,
+            enabled = enabled && !locked,
+            onCheckedChange = { next ->
+                if (locked) onLockedTap?.invoke() else onCheckedChange(next)
+            }
         )
     }
 }
@@ -815,14 +836,24 @@ fun NovaGlassSliderRow(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
     enabled: Boolean = true,
+    locked: Boolean = false,
+    onLockedTap: (() -> Unit)? = null,
     onValueChange: (Float) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val novaColors = LocalNovaColors.current
+    val effectiveEnabled = enabled && !locked
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (locked && onLockedTap != null) {
+                    Modifier.clickable { onLockedTap() }
+                } else {
+                    Modifier
+                }
+            )
             .padding(vertical = 8.dp)
     ) {
         Row(
@@ -831,17 +862,28 @@ fun NovaGlassSliderRow(
         ) {
             SettingIconTile(
                 icon = icon,
-                tint = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                tint = if (effectiveEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 highlighted = false,
                 recessedBg = novaColors.recessedSurface
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = if (effectiveEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (locked) {
+                        ProLockBadge(onClick = onLockedTap)
+                    }
+                }
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
@@ -854,24 +896,26 @@ fun NovaGlassSliderRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (enabled) accent.copy(alpha = 0.14f) else novaColors.recessedSurface)
+                    .background(if (effectiveEnabled) accent.copy(alpha = 0.14f) else novaColors.recessedSurface)
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = valueLabel,
                     style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                    color = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (effectiveEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { next ->
+                if (locked) onLockedTap?.invoke() else onValueChange(next)
+            },
             valueRange = valueRange,
             steps = steps,
-            enabled = enabled,
+            enabled = effectiveEnabled,
             colors = SliderDefaults.colors(
-                thumbColor = if (enabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                thumbColor = if (effectiveEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                 activeTrackColor = accent,
                 inactiveTrackColor = novaColors.recessedSurface,
                 disabledActiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)

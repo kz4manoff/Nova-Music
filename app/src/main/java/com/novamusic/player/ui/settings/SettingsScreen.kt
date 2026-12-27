@@ -96,6 +96,7 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.StudioProStatusBanner
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -124,11 +125,13 @@ fun SettingsScreen(
     onOpenPrivacy: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenAccount: () -> Unit = {},
+    onOpenStudioPro: () -> Unit = {},
     accountSubtitle: String = "Sign in with Google for cloud sync & Studio Pro",
     accountBadge: String = "Sign In",
     accountIsPremium: Boolean = false
 ) {
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
     val eqState by viewModel.eqState.collectAsStateWithLifecycle()
     val audioRoutingState by viewModel.audioRoutingState.collectAsStateWithLifecycle()
     val totalSongsCount by viewModel.totalSongsCount.collectAsStateWithLifecycle()
@@ -235,6 +238,11 @@ fun SettingsScreen(
                         onClick = onOpenAccount
                     )
                 }
+                StudioProStatusBanner(
+                    tier = accessState.tier,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenStudioPro
+                )
             }
         }
 
@@ -283,8 +291,8 @@ fun SettingsScreen(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "Audio Effects Pro",
                         description = "Reverb Pro, Spatial Audio Pro & per-track Fade In / Out",
-                        statusBadge = "Studio",
-                        highlightIcon = true,
+                        statusBadge = if (accessState.isProActive) accessState.badgeLabel else "PRO",
+                        highlightIcon = accessState.isProActive,
                         onClick = onOpenAudioEffects
                     )
                     NovaSettingsDivider()

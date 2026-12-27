@@ -13,26 +13,62 @@ class AccountSecurityTest {
     private val yesterdayMs = nowMs - 24L * 60L * 60L * 1000L
 
     @Test
-    fun verifyForUserAcceptsValidServerVerifiedPremiumMatchingUid() {
+    fun verifyForUserAcceptsValidServerVerifiedProMatchingUid() {
         val entitlement = SubscriptionEntitlement(
             uid = "user_abc_123",
-            tier = SubscriptionTier.PREMIUM,
+            tier = SubscriptionTier.PRO,
             status = SubscriptionEntitlement.STATUS_ACTIVE,
             productId = "nova_studio_pro_monthly",
+            startedAtEpochMs = yesterdayMs,
             expiresAtEpochMs = oneMonthLaterMs,
             verifiedAtEpochMs = nowMs - 5_000L,
             source = SubscriptionEntitlement.SOURCE_PLAY_BILLING_SERVER,
+            transactionId = "GPA.1234-5678",
+            isAutoRenewing = true,
             isServerVerified = true
         )
         assertTrue(EntitlementVerifier.verifyForUser("user_abc_123", entitlement, nowMs))
         assertTrue(entitlement.isActivePremium("user_abc_123", nowMs))
+        assertEquals(SubscriptionTier.PRO, entitlement.effectiveTierForUser("user_abc_123", nowMs))
+        assertFalse(entitlement.isFounderProForUser("user_abc_123"))
+    }
+
+    @Test
+    fun verifyForUserHandlesFounderProPermanentAndRejectsSpoofedFounder() {
+        val founder = SubscriptionEntitlement(
+            uid = "founder_uid_001",
+            tier = SubscriptionTier.FOUNDER_PRO,
+            status = SubscriptionEntitlement.STATUS_ACTIVE,
+            productId = "founder_pro_permanent",
+            startedAtEpochMs = yesterdayMs,
+            expiresAtEpochMs = null,
+            verifiedAtEpochMs = nowMs - 1_000L,
+            source = SubscriptionEntitlement.SOURCE_FOUNDER_GRANT,
+            isServerVerified = true
+        )
+        // Permanent access even far in the future
+        val tenYearsLater = nowMs + 10L * 365L * 24L * 60L * 60L * 1000L
+        assertTrue(EntitlementVerifier.verifyForUser("founder_uid_001", founder, tenYearsLater))
+        assertTrue(founder.isFounderProForUser("founder_uid_001"))
+        assertEquals(SubscriptionTier.FOUNDER_PRO, founder.effectiveTierForUser("founder_uid_001", tenYearsLater))
+
+        // Reject spoofed founder without serverVerified or wrong source or wrong UID
+        assertFalse(EntitlementVerifier.isFounderProForUser("other_uid", founder))
+        assertFalse(EntitlementVerifier.isFounderProForUser("founder_uid_001", founder.copy(isServerVerified = false)))
+        assertFalse(
+            EntitlementVerifier.verifyForUser(
+                "founder_uid_001",
+                founder.copy(source = SubscriptionEntitlement.SOURCE_PLAY_BILLING_SERVER),
+                nowMs
+            )
+        )
     }
 
     @Test
     fun verifyForUserRejectsUnverifiedSpoofedOrMismatchedEntitlements() {
         val validBase = SubscriptionEntitlement(
             uid = "user_abc_123",
-            tier = SubscriptionTier.PREMIUM,
+            tier = SubscriptionTier.PRO,
             status = SubscriptionEntitlement.STATUS_ACTIVE,
             expiresAtEpochMs = oneMonthLaterMs,
             verifiedAtEpochMs = nowMs - 1_000L,
@@ -58,6 +94,31 @@ class AccountSecurityTest {
 
         // Expired subscription
         assertFalse(EntitlementVerifier.verifyForUser("user_abc_123", validBase.copy(expiresAtEpochMs = yesterdayMs), nowMs))
+
+        // On-hold subscription
+        assertFalse(
+            EntitlementVerifier.verifyForUser(
+                "user_abc_123",
+                validBase.copy(status = SubscriptionEntitlement.STATUS_ON_HOLD),
+                nowMs
+            )
+        )
+
+        // Canceled remains active before expiry, blocked after expiry
+        assertTrue(
+            EntitlementVerifier.verifyForUser(
+                "user_abc_123",
+                validBase.copy(status = SubscriptionEntitlement.STATUS_CANCELED, expiresAtEpochMs = oneMonthLaterMs),
+                nowMs
+            )
+        )
+        assertFalse(
+            EntitlementVerifier.verifyForUser(
+                "user_abc_123",
+                validBase.copy(status = SubscriptionEntitlement.STATUS_CANCELED, expiresAtEpochMs = yesterdayMs),
+                nowMs
+            )
+        )
 
         // Revoked subscription
         assertFalse(
@@ -140,8 +201,13 @@ class AccountSecurityTest {
             ),
             nowEpochMs = nowMs
         )
-        assertEquals(SubscriptionTier.PREMIUM, valid.tier)
+        assertEquals(SubscriptionTier.PRO, valid.tier)
         assertTrue(valid.isActivePremium("user_alice", nowMs))
+
+        // Backward compatibility: legacy "PREMIUM" maps to SubscriptionTier.PRO
+        assertEquals(SubscriptionTier.PRO, SubscriptionTier.fromRawString("PREMIUM"))
+        assertEquals(SubscriptionTier.FOUNDER_PRO, SubscriptionTier.fromRawString("FOUNDER_PRO"))
+        assertEquals(SubscriptionTier.FREE, SubscriptionTier.fromRawString("UNKNOWN"))
     }
 
     @Test
@@ -172,6 +238,7 @@ class AccountSecurityTest {
             NovaCloudPaths.playlistDoc("user_two", "42")
         )
         assertEquals("users/user_one/private/entitlement", NovaCloudPaths.entitlement("user_one"))
+        assertEquals("users/user_one/private/transactions/items", NovaCloudPaths.transactionsCollection("user_one"))
         assertEquals("users/user_one/private/playlists/items/42", NovaCloudPaths.playlistDoc("user_one", "42"))
     }
 

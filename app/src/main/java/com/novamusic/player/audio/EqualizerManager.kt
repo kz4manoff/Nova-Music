@@ -12,6 +12,8 @@ import com.novamusic.player.data.model.EqualizerBandInfo
 import com.novamusic.player.data.model.EqualizerState
 import com.novamusic.player.data.preferences.EqualizerPersistenceState
 import com.novamusic.player.data.preferences.PreferencesRepository
+import com.novamusic.player.premium.PremiumFeature
+import com.novamusic.player.premium.PremiumFeatureManager
 import com.novamusic.player.utils.FormatUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,11 +53,48 @@ class EqualizerManager(
 
     private var currentSessionId: Int = 0
     private var attachJob: Job? = null
+    private var premiumObserverJob: Job? = null
+    private var premiumFeatureManager: PremiumFeatureManager? = null
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var systemEqualizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    fun bindPremiumFeatureManager(manager: PremiumFeatureManager) {
+        premiumFeatureManager = manager
+        premiumObserverJob?.cancel()
+        premiumObserverJob = scope.launch {
+            manager.accessState.collect {
+                applyAdvancedDspHardwareState()
+            }
+        }
+    }
+
+    val isAdvancedEqUnlocked: Boolean
+        get() = premiumFeatureManager?.canUse(PremiumFeature.ADVANCED_EQUALIZER) ?: false
+
+    private fun applyAdvancedDspHardwareState() {
+        val current = _state.value
+        val activeAdvanced = current.isEnabled && isAdvancedEqUnlocked
+        runCatching {
+            bassBoost?.setStrength(if (activeAdvanced) current.bassBoostStrength.coerceIn(0, 1000).toShort() else 0)
+            bassBoost?.setEnabled(activeAdvanced && current.bassBoostStrength > 0)
+        }
+        runCatching {
+            virtualizer?.setStrength(if (activeAdvanced) current.virtualizerStrength.coerceIn(0, 1000).toShort() else 0)
+            virtualizer?.setEnabled(activeAdvanced && current.virtualizerStrength > 0)
+        }
+        runCatching {
+            loudnessEnhancer?.setTargetGain(if (activeAdvanced) current.loudnessGainMillibels.coerceIn(0, 1500) else 0)
+            loudnessEnhancer?.setEnabled(activeAdvanced && current.loudnessGainMillibels > 0)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                dynamicsProcessing?.setInputGainAllChannelsTo(if (activeAdvanced) current.preampGainDb.coerceIn(-12f, 12f) else 0f)
+            }
+        }
+    }
 
     init {
         scope.launch {
@@ -170,42 +209,44 @@ class EqualizerManager(
             }
         }
 
-        // 3. Bass Boost
+        val advancedAllowed = isAdvancedEqUnlocked
+
+        // 3. Bass Boost (Studio PRO — settings remain saved when locked/expired)
         var bassSupported = false
         runCatching {
             val bb = BassBoost(0, sessionId)
             if (bb.strengthSupported) {
                 bassBoost = bb
                 bassSupported = true
-                bb.setStrength(saved.bassBoostStrength.coerceIn(0, 1000).toShort())
-                bb.setEnabled(saved.isEnabled && saved.bassBoostStrength > 0)
+                bb.setStrength(if (advancedAllowed) saved.bassBoostStrength.coerceIn(0, 1000).toShort() else 0)
+                bb.setEnabled(saved.isEnabled && advancedAllowed && saved.bassBoostStrength > 0)
             } else {
                 bb.release()
             }
         }
 
-        // 4. Virtualizer
+        // 4. Virtualizer (Studio PRO — settings remain saved when locked/expired)
         var virtSupported = false
         runCatching {
             val virt = Virtualizer(0, sessionId)
             if (virt.strengthSupported) {
                 virtualizer = virt
                 virtSupported = true
-                virt.setStrength(saved.virtualizerStrength.coerceIn(0, 1000).toShort())
-                virt.setEnabled(saved.isEnabled && saved.virtualizerStrength > 0)
+                virt.setStrength(if (advancedAllowed) saved.virtualizerStrength.coerceIn(0, 1000).toShort() else 0)
+                virt.setEnabled(saved.isEnabled && advancedAllowed && saved.virtualizerStrength > 0)
             } else {
                 virt.release()
             }
         }
 
-        // 5. Loudness Enhancer
+        // 5. Loudness Enhancer (Studio PRO — settings remain saved when locked/expired)
         var loudSupported = false
         runCatching {
             val le = LoudnessEnhancer(sessionId)
             loudnessEnhancer = le
             loudSupported = true
-            le.setTargetGain(saved.loudnessGainMillibels.coerceIn(0, 1500))
-            le.setEnabled(saved.isEnabled && saved.loudnessGainMillibels > 0)
+            le.setTargetGain(if (advancedAllowed) saved.loudnessGainMillibels.coerceIn(0, 1500) else 0)
+            le.setEnabled(saved.isEnabled && advancedAllowed && saved.loudnessGainMillibels > 0)
         }
 
         _state.value = EqualizerState(
@@ -253,7 +294,7 @@ class EqualizerManager(
                 true
             )
                 .setPreEqAllChannelsTo(eqStage)
-                .setInputGainAllChannelsTo(saved.preampGainDb.coerceIn(-12f, 12f))
+                .setInputGainAllChannelsTo(if (isAdvancedEqUnlocked) saved.preampGainDb.coerceIn(-12f, 12f) else 0f)
                 .build()
 
             val dp = DynamicsProcessing(0, sessionId, config)
@@ -280,9 +321,7 @@ class EqualizerManager(
         _state.value = _state.value.copy(isEnabled = enabled)
         runCatching { dynamicsProcessing?.setEnabled(enabled) }
         runCatching { systemEqualizer?.setEnabled(enabled) }
-        runCatching { bassBoost?.setEnabled(enabled && _state.value.bassBoostStrength > 0) }
-        runCatching { virtualizer?.setEnabled(enabled && _state.value.virtualizerStrength > 0) }
-        runCatching { loudnessEnhancer?.setEnabled(enabled && _state.value.loudnessGainMillibels > 0) }
+        applyAdvancedDspHardwareState()
         persistCurrentState()
     }
 
@@ -329,7 +368,11 @@ class EqualizerManager(
         virt: Int,
         loudness: Int,
         preampDb: Float
-    ) {
+    ): Boolean {
+        if (!isAdvancedEqUnlocked) {
+            premiumFeatureManager?.requireAccess(PremiumFeature.ADVANCED_EQUALIZER)
+            return false
+        }
         val current = _state.value
         val updatedBands = current.bands.mapIndexed { idx, band ->
             val targetLevel = resolveSavedLevelForBand(idx, current.bands.size, bandLevelsMillibels)
@@ -346,6 +389,7 @@ class EqualizerManager(
         setLoudnessGain(loudness)
         setPreampGain(preampDb)
         persistCurrentState()
+        return true
     }
 
     private fun applySingleBandToAudioFx(index: Int, levelMillibels: Int) {
@@ -363,7 +407,11 @@ class EqualizerManager(
         }
     }
 
-    fun setBassBoost(strength: Int) {
+    fun setBassBoost(strength: Int): Boolean {
+        if (!isAdvancedEqUnlocked) {
+            premiumFeatureManager?.requireAccess(PremiumFeature.ADVANCED_EQUALIZER)
+            return false
+        }
         val clamped = strength.coerceIn(0, 1000)
         _state.value = _state.value.copy(bassBoostStrength = clamped)
         runCatching {
@@ -371,9 +419,14 @@ class EqualizerManager(
             bassBoost?.setEnabled(_state.value.isEnabled && clamped > 0)
         }
         persistCurrentState()
+        return true
     }
 
-    fun setVirtualizer(strength: Int) {
+    fun setVirtualizer(strength: Int): Boolean {
+        if (!isAdvancedEqUnlocked) {
+            premiumFeatureManager?.requireAccess(PremiumFeature.ADVANCED_EQUALIZER)
+            return false
+        }
         val clamped = strength.coerceIn(0, 1000)
         _state.value = _state.value.copy(virtualizerStrength = clamped)
         runCatching {
@@ -381,9 +434,14 @@ class EqualizerManager(
             virtualizer?.setEnabled(_state.value.isEnabled && clamped > 0)
         }
         persistCurrentState()
+        return true
     }
 
-    fun setLoudnessGain(gainMillibels: Int) {
+    fun setLoudnessGain(gainMillibels: Int): Boolean {
+        if (!isAdvancedEqUnlocked) {
+            premiumFeatureManager?.requireAccess(PremiumFeature.ADVANCED_EQUALIZER)
+            return false
+        }
         val clamped = gainMillibels.coerceIn(0, 1500)
         _state.value = _state.value.copy(loudnessGainMillibels = clamped)
         runCatching {
@@ -391,9 +449,14 @@ class EqualizerManager(
             loudnessEnhancer?.setEnabled(_state.value.isEnabled && clamped > 0)
         }
         persistCurrentState()
+        return true
     }
 
-    fun setPreampGain(gainDb: Float) {
+    fun setPreampGain(gainDb: Float): Boolean {
+        if (!isAdvancedEqUnlocked) {
+            premiumFeatureManager?.requireAccess(PremiumFeature.ADVANCED_EQUALIZER)
+            return false
+        }
         val clamped = gainDb.coerceIn(-12f, 12f)
         _state.value = _state.value.copy(preampGainDb = clamped)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -402,6 +465,7 @@ class EqualizerManager(
             }
         }
         persistCurrentState()
+        return true
     }
 
     fun resetEqualizer() {

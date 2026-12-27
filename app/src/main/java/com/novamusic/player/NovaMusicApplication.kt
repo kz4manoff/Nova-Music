@@ -12,6 +12,8 @@ import com.novamusic.player.audio.OnlineAudioSourceResolver
 import com.novamusic.player.auth.EntitlementRepository
 import com.novamusic.player.auth.NovaAuthManager
 import com.novamusic.player.auth.NovaCloudSyncRepository
+import com.novamusic.player.billing.PlayBillingManager
+import com.novamusic.player.premium.PremiumFeatureManager
 import com.novamusic.player.data.discover.AndroidDiscoverHttpClient
 import com.novamusic.player.data.discover.DiscoverDownloadManager
 import com.novamusic.player.data.discover.DiscoverHttpClient
@@ -75,6 +77,14 @@ class AppContainer(context: Context) {
         context = appContext,
         entitlementRepository = entitlementRepository,
         cloudSyncRepository = cloudSyncRepository
+    )
+    val premiumFeatureManager: PremiumFeatureManager = PremiumFeatureManager(
+        currentUidProvider = { authManager.currentUid }
+    )
+    val playBillingManager: PlayBillingManager = PlayBillingManager(
+        context = appContext,
+        entitlementRepository = entitlementRepository,
+        currentUidProvider = { authManager.currentUid }
     )
     val audioOutputManager: AudioOutputManager = AudioOutputManager(appContext)
     val widgetCoordinator: NovaWidgetCoordinator = NovaWidgetCoordinator(
@@ -152,10 +162,15 @@ class AppContainer(context: Context) {
     )
 
     init {
+        premiumFeatureManager.bind(
+            entitlementFlow = entitlementRepository.entitlement
+        )
         audioEffectsManager.bindVerifiedEntitlement(
             entitlementFlow = entitlementRepository.entitlement,
             currentUidProvider = { authManager.currentUid }
         )
+        equalizerManager.bindPremiumFeatureManager(premiumFeatureManager)
+        audioPlayerManager.bindPremiumFeatureManager(premiumFeatureManager)
         audioPlayerManager.bindAudioSourceResolver(audioSourceResolver)
         audioPlayerManager.bindYouTubeHandlers(
             onPlay = { song, queue ->

@@ -6,7 +6,23 @@ package com.novamusic.player.auth
  */
 enum class SubscriptionTier(val label: String) {
     FREE("Free"),
-    PREMIUM("Premium")
+    PRO("Studio PRO"),
+    FOUNDER_PRO("FOUNDER PRO");
+
+    val isPaidOrFounder: Boolean
+        get() = this == PRO || this == FOUNDER_PRO
+
+    companion object {
+        /**
+         * Parses raw backend tier strings safely, preserving backward compatibility
+         * with existing "PREMIUM" records created before Studio PRO tiers.
+         */
+        fun fromRawString(raw: String?): SubscriptionTier = when (raw?.trim()?.uppercase()) {
+            FOUNDER_PRO.name, "FOUNDER", "FOUNDERPRO" -> FOUNDER_PRO
+            PRO.name, "PREMIUM", "STUDIO_PRO", "STUDIOPRO" -> PRO
+            else -> FREE
+        }
+    }
 }
 
 /**
@@ -42,26 +58,63 @@ data class SubscriptionEntitlement(
     val uid: String = "",
     val tier: SubscriptionTier = SubscriptionTier.FREE,
     val status: String = STATUS_NONE,
+    val accessType: String? = null,
     val productId: String? = null,
+    val startedAtEpochMs: Long? = null,
     val expiresAtEpochMs: Long? = null,
     val verifiedAtEpochMs: Long = 0L,
     val source: String = SOURCE_NONE,
+    val grantedBy: String? = null,
+    val transactionId: String? = null,
+    val isAutoRenewing: Boolean = false,
     val isServerVerified: Boolean = false
 ) {
+    val isFounderPro: Boolean
+        get() = tier == SubscriptionTier.FOUNDER_PRO &&
+            isServerVerified &&
+            source.lowercase() == SOURCE_FOUNDER_GRANT
+
+    val isAdminGranted: Boolean
+        get() = isServerVerified &&
+            (source.lowercase() == SOURCE_ADMIN || source.lowercase() == SOURCE_ADMIN_GRANT)
+
+    val isLifetimeAdminGrant: Boolean
+        get() = isAdminGranted &&
+            tier == SubscriptionTier.PRO &&
+            accessType?.lowercase() == ACCESS_TYPE_LIFETIME
+
     fun isActivePremium(signedInUid: String?, nowEpochMs: Long): Boolean =
         EntitlementVerifier.verifyForUser(signedInUid, this, nowEpochMs)
+
+    fun isFounderProForUser(signedInUid: String?): Boolean =
+        EntitlementVerifier.isFounderProForUser(signedInUid, this)
+
+    fun effectiveTierForUser(signedInUid: String?, nowEpochMs: Long): SubscriptionTier = when {
+        isFounderProForUser(signedInUid) -> SubscriptionTier.FOUNDER_PRO
+        isActivePremium(signedInUid, nowEpochMs) -> SubscriptionTier.PRO
+        else -> SubscriptionTier.FREE
+    }
 
     companion object {
         const val STATUS_NONE = "none"
         const val STATUS_ACTIVE = "active"
         const val STATUS_TRIALING = "trialing"
         const val STATUS_GRACE = "grace"
+        const val STATUS_ON_HOLD = "on_hold"
+        const val STATUS_CANCELED = "canceled"
         const val STATUS_EXPIRED = "expired"
         const val STATUS_REVOKED = "revoked"
 
+        const val ACCESS_TYPE_SUBSCRIPTION = "subscription"
+        const val ACCESS_TYPE_TEMPORARY = "temporary"
+        const val ACCESS_TYPE_LIFETIME = "lifetime"
+
         const val SOURCE_NONE = "none"
         const val SOURCE_PLAY_BILLING_SERVER = "play_billing_server"
+        const val SOURCE_PAYPAL_SERVER = "paypal_server"
         const val SOURCE_STRIPE_SERVER = "stripe_server"
+        const val SOURCE_FOUNDER_GRANT = "founder_grant"
+        const val SOURCE_ADMIN = "admin"
         const val SOURCE_ADMIN_GRANT = "admin_grant"
 
         val FREE = SubscriptionEntitlement()
@@ -69,24 +122,47 @@ data class SubscriptionEntitlement(
 }
 
 /**
- * Pure, JVM-testable verifier guaranteeing Premium access cannot be granted by:
+ * Pure, JVM-testable verifier guaranteeing Studio PRO access cannot be granted by:
  * - missing or signed-out Firebase UID
  * - mismatched UID from a previously signed-in account
  * - unverified client-side flags or local preferences
- * - expired, revoked, or unknown subscription statuses
+ * - expired, revoked, on-hold, or unknown subscription statuses
+ *
+ * Founder PRO entitlements written by the trusted backend (source == "founder_grant")
+ * grant permanent Studio PRO access regardless of expiration timestamps.
  */
 object EntitlementVerifier {
     private val ACTIVE_STATUSES = setOf(
         SubscriptionEntitlement.STATUS_ACTIVE,
         SubscriptionEntitlement.STATUS_TRIALING,
-        SubscriptionEntitlement.STATUS_GRACE
+        SubscriptionEntitlement.STATUS_GRACE,
+        // Canceled subscriptions remain entitled until expiresAtEpochMs elapses.
+        SubscriptionEntitlement.STATUS_CANCELED
     )
 
     private val TRUSTED_SOURCES = setOf(
         SubscriptionEntitlement.SOURCE_PLAY_BILLING_SERVER,
+        SubscriptionEntitlement.SOURCE_PAYPAL_SERVER,
         SubscriptionEntitlement.SOURCE_STRIPE_SERVER,
+        SubscriptionEntitlement.SOURCE_FOUNDER_GRANT,
+        SubscriptionEntitlement.SOURCE_ADMIN,
         SubscriptionEntitlement.SOURCE_ADMIN_GRANT
     )
+
+    fun isFounderProForUser(
+        signedInUid: String?,
+        entitlement: SubscriptionEntitlement?
+    ): Boolean {
+        if (signedInUid.isNullOrBlank() || entitlement == null) return false
+        if (!entitlement.isServerVerified) return false
+        if (entitlement.uid != signedInUid) return false
+        if (entitlement.tier != SubscriptionTier.FOUNDER_PRO) return false
+        if (entitlement.source.lowercase() != SubscriptionEntitlement.SOURCE_FOUNDER_GRANT) return false
+        if (entitlement.verifiedAtEpochMs <= 0L) return false
+        val status = entitlement.status.lowercase()
+        if (status == SubscriptionEntitlement.STATUS_REVOKED) return false
+        return status in ACTIVE_STATUSES
+    }
 
     fun verifyForUser(
         signedInUid: String?,
@@ -96,11 +172,34 @@ object EntitlementVerifier {
         if (signedInUid.isNullOrBlank() || entitlement == null) return false
         if (!entitlement.isServerVerified) return false
         if (entitlement.uid != signedInUid) return false
-        if (entitlement.tier != SubscriptionTier.PREMIUM) return false
-        if (entitlement.status.lowercase() !in ACTIVE_STATUSES) return false
+        if (!entitlement.tier.isPaidOrFounder) return false
         if (entitlement.source.lowercase() !in TRUSTED_SOURCES) return false
         if (entitlement.verifiedAtEpochMs <= 0L) return false
+        val status = entitlement.status.lowercase()
+        if (status !in ACTIVE_STATUSES) return false
+
+        // Founder PRO granted by the trusted backend is permanent (never expires by clock).
+        if (entitlement.tier == SubscriptionTier.FOUNDER_PRO) {
+            return entitlement.source.lowercase() == SubscriptionEntitlement.SOURCE_FOUNDER_GRANT
+        }
+
+        val accessType = entitlement.accessType?.lowercase()
         val expiresAt = entitlement.expiresAtEpochMs
+
+        // Lifetime admin-granted PRO does not expire by clock (only by explicit revocation).
+        if (accessType == SubscriptionEntitlement.ACCESS_TYPE_LIFETIME &&
+            (entitlement.source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN ||
+                entitlement.source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN_GRANT)
+        ) {
+            return true
+        }
+
+        // Temporary grants MUST have a positive, unexpired expiration timestamp (fail closed).
+        if (accessType == SubscriptionEntitlement.ACCESS_TYPE_TEMPORARY) {
+            if (expiresAt == null || expiresAt <= 0L) return false
+            return nowEpochMs <= expiresAt
+        }
+
         if (expiresAt != null && expiresAt > 0L && nowEpochMs > expiresAt) return false
         return true
     }
@@ -118,46 +217,64 @@ object EntitlementVerifier {
         val docUid = (fields["uid"] as? String)?.trim().orEmpty()
         if (docUid != expectedUid) return SubscriptionEntitlement.FREE
 
-        val rawTier = (fields["tier"] as? String)?.trim()?.uppercase()
-        val parsedTier = if (rawTier == SubscriptionTier.PREMIUM.name) {
-            SubscriptionTier.PREMIUM
-        } else {
-            SubscriptionTier.FREE
-        }
+        val parsedTier = SubscriptionTier.fromRawString(fields["tier"] as? String)
         val status = (fields["status"] as? String)?.trim()?.lowercase().orEmpty()
             .ifBlank { SubscriptionEntitlement.STATUS_NONE }
+        val accessType = (fields["accessType"] as? String)?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() }
         val source = (fields["source"] as? String)?.trim()?.lowercase().orEmpty()
             .ifBlank { SubscriptionEntitlement.SOURCE_NONE }
         val verifiedAtMs = (fields["verifiedAtEpochMs"] as? Number)?.toLong() ?: 0L
+        val startedAtMs = (fields["startedAtEpochMs"] as? Number)?.toLong()?.takeIf { it > 0L }
         val expiresAtMs = (fields["expiresAtEpochMs"] as? Number)?.toLong()?.takeIf { it > 0L }
         val serverFlag = fields["serverVerified"] as? Boolean == true
         val productId = (fields["productId"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+        val grantedBy = (fields["grantedBy"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+        val transactionId = (fields["transactionId"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+        val isAutoRenewing = fields["isAutoRenewing"] as? Boolean == true
 
         val candidate = SubscriptionEntitlement(
             uid = docUid,
             tier = parsedTier,
             status = status,
+            accessType = accessType,
             productId = productId,
+            startedAtEpochMs = startedAtMs,
             expiresAtEpochMs = expiresAtMs,
             verifiedAtEpochMs = verifiedAtMs,
             source = source,
+            grantedBy = grantedBy,
+            transactionId = transactionId,
+            isAutoRenewing = isAutoRenewing,
             isServerVerified = serverFlag
         )
         return if (verifyForUser(expectedUid, candidate, nowEpochMs)) {
             candidate
         } else {
+            val isLifetimeAdmin = accessType == SubscriptionEntitlement.ACCESS_TYPE_LIFETIME &&
+                (source == SubscriptionEntitlement.SOURCE_ADMIN ||
+                    source == SubscriptionEntitlement.SOURCE_ADMIN_GRANT)
+            val isClockExpired = parsedTier != SubscriptionTier.FOUNDER_PRO &&
+                !isLifetimeAdmin &&
+                expiresAtMs != null &&
+                nowEpochMs > expiresAtMs
             SubscriptionEntitlement(
                 uid = docUid,
                 tier = SubscriptionTier.FREE,
-                status = if (expiresAtMs != null && nowEpochMs > expiresAtMs) {
+                status = if (isClockExpired) {
                     SubscriptionEntitlement.STATUS_EXPIRED
                 } else {
                     status
                 },
+                accessType = accessType,
                 productId = productId,
+                startedAtEpochMs = startedAtMs,
                 expiresAtEpochMs = expiresAtMs,
                 verifiedAtEpochMs = verifiedAtMs,
                 source = source,
+                grantedBy = grantedBy,
+                transactionId = transactionId,
+                isAutoRenewing = false,
                 isServerVerified = serverFlag
             )
         }
@@ -189,6 +306,11 @@ object NovaCloudPaths {
     fun entitlement(uid: String): String {
         require(isValidUid(uid)) { "Invalid Firebase UID" }
         return "users/$uid/private/entitlement"
+    }
+
+    fun transactionsCollection(uid: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        return "users/$uid/private/transactions/items"
     }
 
     fun favorites(uid: String): String {
@@ -287,6 +409,19 @@ data class AuthUiState(
             signedInUid = userProfile?.uid,
             nowEpochMs = System.currentTimeMillis()
         )
+
+    val isFounderPro: Boolean
+        get() = isSignedIn && entitlement.isFounderProForUser(userProfile?.uid)
+
+    val effectiveTier: SubscriptionTier
+        get() = if (isSignedIn) {
+            entitlement.effectiveTierForUser(
+                signedInUid = userProfile?.uid,
+                nowEpochMs = System.currentTimeMillis()
+            )
+        } else {
+            SubscriptionTier.FREE
+        }
 }
 
 /**

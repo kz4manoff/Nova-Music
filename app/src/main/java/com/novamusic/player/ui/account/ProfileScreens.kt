@@ -92,12 +92,15 @@ import com.novamusic.player.auth.ProfileArtistSummary
 import com.novamusic.player.auth.ProfileListeningStats
 import com.novamusic.player.auth.ProfilePlaylistSummary
 import com.novamusic.player.auth.ProfileValidation
+import com.novamusic.player.auth.SubscriptionTier
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
 import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.premium.FounderGoldPrimary
+import com.novamusic.player.ui.premium.MembershipTierBadge
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
@@ -134,7 +137,8 @@ fun ViewProfileScreen(
     }
 
     val profile = uiState.userProfile
-    val isPremium = uiState.isPremiumActive
+    val effectiveTier = uiState.effectiveTier
+    val isPremium = effectiveTier.isPaidOrFounder
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -165,7 +169,7 @@ fun ViewProfileScreen(
         item(key = "profile_hero") {
             ProfileHeroCard(
                 profile = profile,
-                isPremium = isPremium,
+                tier = effectiveTier,
                 isServerVerified = uiState.entitlement.isServerVerified,
                 onEditProfile = {
                     performHaptic()
@@ -727,17 +731,23 @@ fun ChangeProfileScreen(
 @Composable
 private fun ProfileHeroCard(
     profile: AccountProfile?,
-    isPremium: Boolean,
+    tier: SubscriptionTier,
     isServerVerified: Boolean,
     onEditProfile: () -> Unit,
     onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isPremium = tier.isPaidOrFounder
+    val isFounder = tier == SubscriptionTier.FOUNDER_PRO
     LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         highlighted = isPremium,
-        accentTint = if (isPremium) NovaRedPrimary else null,
+        accentTint = when {
+            isFounder -> FounderGoldPrimary
+            isPremium -> NovaRedPrimary
+            else -> null
+        },
         elevation = 12.dp,
         contentPadding = PaddingValues(20.dp)
     ) {
@@ -772,8 +782,8 @@ private fun ProfileHeroCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(7.dp))
-                    ProfileTierBadge(
-                        isPremium = isPremium,
+                    MembershipTierBadge(
+                        tier = tier,
                         serverVerified = isServerVerified
                     )
                 }

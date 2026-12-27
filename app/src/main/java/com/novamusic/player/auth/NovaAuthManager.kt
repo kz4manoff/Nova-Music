@@ -105,6 +105,10 @@ class NovaAuthManager(
 
         scope.launch {
             syncProfileDocument(profile)
+            entitlementRepository.startRealtimeListener(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { firebaseAuth }
+            )
             val result = entitlementRepository.verifyEntitlementFromServer(
                 signedInUid = profile.uid,
                 firebaseAuthProvider = { firebaseAuth },
@@ -238,6 +242,10 @@ class NovaAuthManager(
                 infoMessage = "Signed in as ${profile.safeDisplayName}"
             )
             syncProfileDocument(profile)
+            entitlementRepository.startRealtimeListener(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { auth }
+            )
             val entitlementResult = entitlementRepository.verifyEntitlementFromServer(
                 signedInUid = profile.uid,
                 firebaseAuthProvider = { auth },
@@ -303,6 +311,28 @@ class NovaAuthManager(
             syncState = CloudSyncState(),
             infoMessage = "Signed out securely."
         )
+    }
+
+    /**
+     * Ensures the real-time entitlement listener is attached and reconciles with Firestore server
+     * whenever the app returns to the foreground (e.g. after switching back from the Website Admin Panel).
+     */
+    fun refreshEntitlementOnForeground() {
+        val uid = firebaseAuth?.currentUser?.uid ?: return
+        entitlementRepository.startRealtimeListener(
+            signedInUid = uid,
+            firebaseAuthProvider = { firebaseAuth }
+        )
+        scope.launch {
+            val result = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = uid,
+                firebaseAuthProvider = { firebaseAuth },
+                triggerBackendRefresh = false
+            )
+            if (firebaseAuth?.currentUser?.uid == uid) {
+                _uiState.value = _uiState.value.copy(entitlement = result.entitlement)
+            }
+        }
     }
 
     suspend fun restorePurchases() {

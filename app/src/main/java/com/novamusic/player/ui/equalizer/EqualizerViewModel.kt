@@ -6,6 +6,8 @@ import com.novamusic.player.audio.EqualizerManager
 import com.novamusic.player.data.model.EqualizerState
 import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.database.entities.CustomPresetEntity
+import com.novamusic.player.premium.PremiumAccessState
+import com.novamusic.player.premium.PremiumFeatureManager
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -13,10 +15,12 @@ import kotlinx.coroutines.launch
 
 class EqualizerViewModel(
     private val equalizerManager: EqualizerManager,
-    private val repository: MusicRepository
+    private val repository: MusicRepository,
+    private val premiumFeatureManager: PremiumFeatureManager
 ) : ViewModel() {
 
     val eqState: StateFlow<EqualizerState> = equalizerManager.state
+    val accessState: StateFlow<PremiumAccessState> = premiumFeatureManager.accessState
 
     val customPresets: StateFlow<List<CustomPresetEntity>> = repository.customEqualizerPresets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -26,15 +30,15 @@ class EqualizerViewModel(
     fun setEnabled(enabled: Boolean) = equalizerManager.setEnabled(enabled)
     fun setBandLevel(index: Int, millibels: Int) = equalizerManager.setBandLevel(index, millibels)
     fun applyBuiltInPreset(name: String) = equalizerManager.applyBuiltInPreset(name)
-    fun setBassBoost(strength: Int) = equalizerManager.setBassBoost(strength)
-    fun setVirtualizer(strength: Int) = equalizerManager.setVirtualizer(strength)
-    fun setLoudnessGain(gainMillibels: Int) = equalizerManager.setLoudnessGain(gainMillibels)
-    fun setPreampGain(gainDb: Float) = equalizerManager.setPreampGain(gainDb)
+    fun setBassBoost(strength: Int): Boolean = equalizerManager.setBassBoost(strength)
+    fun setVirtualizer(strength: Int): Boolean = equalizerManager.setVirtualizer(strength)
+    fun setLoudnessGain(gainMillibels: Int): Boolean = equalizerManager.setLoudnessGain(gainMillibels)
+    fun setPreampGain(gainDb: Float): Boolean = equalizerManager.setPreampGain(gainDb)
     fun resetEqualizer() = equalizerManager.resetEqualizer()
 
-    fun applyCustomPreset(preset: CustomPresetEntity) {
+    fun applyCustomPreset(preset: CustomPresetEntity): Boolean {
         val levels = preset.bandLevelsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
-        equalizerManager.applyCustomPreset(
+        return equalizerManager.applyCustomPreset(
             name = preset.name,
             bandLevelsMillibels = levels,
             bass = preset.bassBoost,
@@ -44,7 +48,8 @@ class EqualizerViewModel(
         )
     }
 
-    fun saveCustomPreset(name: String) {
+    fun saveCustomPreset(name: String): Boolean {
+        if (!equalizerManager.isAdvancedEqUnlocked) return false
         val current = eqState.value
         viewModelScope.launch {
             repository.saveCustomPreset(
@@ -56,6 +61,7 @@ class EqualizerViewModel(
                 preampDb = current.preampGainDb
             )
         }
+        return true
     }
 
     fun deleteCustomPreset(presetId: Long) {
