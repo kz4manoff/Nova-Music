@@ -388,6 +388,39 @@ jobs:
           JAVA
           java "${VERIFY_DIR}/VerifyKeystore.java"
 
+      # TEMPORARY: Remove this step after copying SHA1/SHA256 fingerprints into Firebase Console.
+      - name: Print production keystore fingerprints (temporary - remove later)
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        env:
+          NOVA_KEYSTORE_PATH: ${{ github.workspace }}/nova-release.jks
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "${NOVA_KEYSTORE_PATH}" ]]; then
+            echo "::error::Decoded keystore not found at NOVA_KEYSTORE_PATH."
+            exit 1
+          fi
+          KEYTOOL_OUTPUT=$(LC_ALL=C keytool -list -v \
+            -keystore "${NOVA_KEYSTORE_PATH}" \
+            -storepass:env NOVA_KEYSTORE_PASSWORD \
+            -alias "${NOVA_KEY_ALIAS}" 2>/dev/null) || {
+            echo "::error::keytool failed to inspect the decoded production keystore for NOVA_KEY_ALIAS."
+            exit 1
+          }
+          SHA1_LINE=$(grep -E '^[[:space:]]*SHA1:' <<< "${KEYTOOL_OUTPUT}" | head -n 1 | sed -E 's/^[[:space:]]+//' || true)
+          SHA256_LINE=$(grep -E '^[[:space:]]*SHA256:' <<< "${KEYTOOL_OUTPUT}" | head -n 1 | sed -E 's/^[[:space:]]+//' || true)
+          if [[ -z "${SHA1_LINE}" ]]; then
+            echo "::error::Failed to extract SHA1 certificate fingerprint from production keystore."
+            exit 1
+          fi
+          if [[ -z "${SHA256_LINE}" ]]; then
+            echo "::error::Failed to extract SHA256 certificate fingerprint from production keystore."
+            exit 1
+          fi
+          printf '%s\n%s\n' "${SHA1_LINE}" "${SHA256_LINE}"
+
       - name: Resolve and validate Firebase google-services.json
         id: firebase_config
         shell: bash
