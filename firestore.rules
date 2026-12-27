@@ -40,6 +40,16 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    // Allows the authenticated owner to read their own entitlement document
+    // (including non-existent docs returning exists == false, and manual grants
+    // that omit an embedded uid field). Rejects reads if an embedded uid mismatches.
+    function isEntitlementOwner(userId) {
+      return isOwner(userId)
+        && (resource == null
+          || !('uid' in resource.data)
+          || resource.data.uid == userId);
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -161,11 +171,13 @@ service cloud.firestore {
         && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
     }
 
-    // ---- Root User Document (read-only for owner; server/Admin Console writes only) ----
-    // Supports manual/permanent Studio PRO grants stored directly on /users/{uid}.
-    // NO client can ever create, update, delete, or list user documents.
+    // ---- Root User Document (read-only for owner; server/Admin SDK writes only) ----
+    // Supports manual/permanent Studio PRO grants stored directly on /users/{uid}
+    // with fields such as: isPro, permanent, expiresAtEpochMs, subscriptionStatus,
+    // provider, plan, paypalSubscriptionId, and optional uid.
+    // NO client can ever list, create, update, or delete user documents.
     match /users/{userId} {
-      allow get: if isOwner(userId);
+      allow get: if isEntitlementOwner(userId);
       allow list, create, update, delete: if false;
     }
 
@@ -183,9 +195,12 @@ service cloud.firestore {
     }
 
     // SERVER-AUTHORITATIVE PREMIUM / FOUNDER PRO ENTITLEMENT:
-    // Clients can ONLY read their own entitlement document. Zero client writes allowed.
+    // Clients can ONLY read their own entitlement document (supports canonical fields
+    // and manual PRO fields: isPro, permanent, expiresAtEpochMs, subscriptionStatus,
+    // provider, plan). Zero client list or write operations allowed.
+    // Trusted backend / Admin Panel uses Firebase Admin SDK (bypasses rules).
     match /users/{userId}/private/entitlement {
-      allow get: if isOwner(userId);
+      allow get: if isEntitlementOwner(userId);
       allow list, create, update, delete: if false;
     }
 
