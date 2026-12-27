@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user profile stored strictly under the owner's UID. Never contains subscription or role privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAtEpochMs": {
+          "type": "integer"
+        },
+        "updatedAtEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAtEpochMs", "updatedAtEpochMs"]
+    },
+    "SubscriptionEntitlement": {
+      "title": "SubscriptionEntitlement",
+      "description": "Server-verified Studio Pro subscription entitlement. Read-only for the owning user; writable strictly by trusted server backends using Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["FREE", "PREMIUM"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["none", "active", "trialing", "grace", "expired", "revoked"]
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "expiresAtEpochMs": {
+          "type": "integer"
+        },
+        "verifiedAtEpochMs": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["none", "play_billing_server", "stripe_server", "admin_grant"]
+        },
+        "serverVerified": {
+          "type": "boolean"
+        }
+      },
+      "required": ["uid", "tier", "status", "verifiedAtEpochMs", "source", "serverVerified"]
+    },
+    "FavoritesDoc": {
+      "title": "FavoritesDoc",
+      "description": "Private synced list of favorite track IDs for an authenticated account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "songIds": {
+          "type": "array",
+          "description": "Bounded array (max 500) of track ID strings."
+        },
+        "updatedAtEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["uid", "songIds", "updatedAtEpochMs"]
+    },
+    "PlaylistDoc": {
+      "title": "PlaylistDoc",
+      "description": "Private user playlist document synced per playlist ID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playlistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAtEpochMs": {
+          "type": "integer"
+        },
+        "songIds": {
+          "type": "array",
+          "description": "Bounded array (max 500) of ordered track ID strings."
+        },
+        "updatedAtEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["uid", "playlistId", "name", "createdAtEpochMs", "songIds", "updatedAtEpochMs"]
+    },
+    "EqualizerSettingsDoc": {
+      "title": "EqualizerSettingsDoc",
+      "description": "Private synced equalizer configuration and custom preset names.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "activePresetName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "bassBoostStrength": {
+          "type": "integer"
+        },
+        "virtualizerStrength": {
+          "type": "integer"
+        },
+        "loudnessGainMillibels": {
+          "type": "integer"
+        },
+        "preampGainDb": {
+          "type": "number"
+        },
+        "customPresetNames": {
+          "type": "array",
+          "description": "Bounded array (max 50) of custom preset names."
+        },
+        "updatedAtEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["uid", "enabled", "activePresetName", "updatedAtEpochMs"]
+    },
+    "StudioProSettingsDoc": {
+      "title": "StudioProSettingsDoc",
+      "description": "Private synced Studio Pro audio preferences (Reverb, Spatial, Fade, Smart Crossfade). Never stores entitlement or Premium unlock flags.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reverbPreset": { "type": "string", "maxLength": 40 },
+        "reverbIntensity": { "type": "number" },
+        "reverbRoomSize": { "type": "number" },
+        "reverbDecayTimeSec": { "type": "number" },
+        "reverbWetDryMix": { "type": "number" },
+        "spatialPreset": { "type": "string", "maxLength": 40 },
+        "spatialWidth": { "type": "number" },
+        "spatialDepth": { "type": "number" },
+        "spatialBalance": { "type": "number" },
+        "spatialIntensity": { "type": "number" },
+        "globalFadeInEnabled": { "type": "boolean" },
+        "globalFadeInSeconds": { "type": "number" },
+        "globalFadeOutEnabled": { "type": "boolean" },
+        "globalFadeOutSeconds": { "type": "number" },
+        "crossfadeEnabled": { "type": "boolean" },
+        "crossfadeSeconds": { "type": "integer" },
+        "updatedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "updatedAtEpochMs"]
+    },
+    "ListeningHistoryDoc": {
+      "title": "ListeningHistoryDoc",
+      "description": "Private bounded summary of recent track IDs for cross-device history sync.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recentSongIds": {
+          "type": "array",
+          "description": "Bounded array (max 200) of recent track ID strings."
+        },
+        "totalTrackedCount": {
+          "type": "integer"
+        },
+        "updatedAtEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": ["uid", "recentSongIds", "totalTrackedCount", "updatedAtEpochMs"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile derived from Google Firebase Authentication."
+    },
+    "/users/{userId}/private/entitlement": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Authoritative server-verified Studio Pro entitlement document (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/favorites": {
+      "schema": { "$ref": "#/entities/FavoritesDoc" },
+      "description": "Private synced favorite track IDs."
+    },
+    "/users/{userId}/private/playlists/items/{playlistId}": {
+      "schema": { "$ref": "#/entities/PlaylistDoc" },
+      "description": "Private user playlists."
+    },
+    "/users/{userId}/private/equalizer": {
+      "schema": { "$ref": "#/entities/EqualizerSettingsDoc" },
+      "description": "Private synced equalizer settings and custom preset names."
+    },
+    "/users/{userId}/private/studioPro": {
+      "schema": { "$ref": "#/entities/StudioProSettingsDoc" },
+      "description": "Private synced Studio Pro audio preferences (no entitlement flags)."
+    },
+    "/users/{userId}/private/history": {
+      "schema": { "$ref": "#/entities/ListeningHistoryDoc" },
+      "description": "Private bounded listening history summary."
+    }
+  }
+}

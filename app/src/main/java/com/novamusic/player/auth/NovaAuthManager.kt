@@ -1,0 +1,575 @@
+package com.novamusic.player.auth
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.novamusic.player.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Manages Google-only Firebase Authentication using Android Credential Manager.
+ *
+ * - Never implements email/password, anonymous, or mock login.
+ * - Persists user sessions automatically through FirebaseAuth across app restarts.
+ * - Immediately resets entitlements and sync state on sign-out or account switch.
+ */
+class NovaAuthManager(
+    context: Context,
+    private val entitlementRepository: EntitlementRepository,
+    private val cloudSyncRepository: NovaCloudSyncRepository
+) {
+    private val appContext: Context = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _uiState = MutableStateFlow(AuthUiState())
+    val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    private val firebaseAuth: FirebaseAuth? = runCatching {
+        if (FirebaseApp.getApps(appContext).isEmpty()) null else FirebaseAuth.getInstance()
+    }.getOrNull()
+
+    private val firestore: FirebaseFirestore? = runCatching {
+        if (FirebaseApp.getApps(appContext).isEmpty()) null else FirebaseFirestore.getInstance()
+    }.getOrNull()
+
+    private val credentialManager: CredentialManager by lazy {
+        CredentialManager.create(appContext)
+    }
+
+    private var lastObservedUid: String? = null
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        val user = auth.currentUser
+        val nextUid = user?.uid
+        val accountChanged = EntitlementVerifier.shouldResetOnAccountChange(lastObservedUid, nextUid)
+        lastObservedUid = nextUid
+
+        if (user == null) {
+            entitlementRepository.resetToFree()
+            cloudSyncRepository.resetState()
+            _uiState.value = _uiState.value.copy(
+                isInitialized = true,
+                isLoading = false,
+                isFirebaseAvailable = true,
+                isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
+                userProfile = null,
+                entitlement = SubscriptionEntitlement.FREE,
+                syncState = CloudSyncState()
+            )
+            return@AuthStateListener
+        }
+
+        val profile = user.toAccountProfile()
+        if (accountChanged) {
+            // Immediately drop any previous account's entitlement and sync state before verifying new UID.
+            entitlementRepository.resetToFree()
+            cloudSyncRepository.resetState()
+        }
+        _uiState.value = _uiState.value.copy(
+            isInitialized = true,
+            isFirebaseAvailable = true,
+            isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
+            userProfile = profile,
+            hasCustomPhoto = customAvatarFile(profile.uid)?.exists() == true,
+            entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement
+        )
+
+        scope.launch {
+            syncProfileDocument(profile)
+            val result = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { firebaseAuth },
+                triggerBackendRefresh = false
+            )
+            if (firebaseAuth?.currentUser?.uid == profile.uid) {
+                _uiState.value = _uiState.value.copy(entitlement = result.entitlement)
+            }
+        }
+    }
+
+    init {
+        val webClientId = resolveGoogleWebClientId()
+        if (firebaseAuth == null) {
+            _uiState.value = AuthUiState(
+                isInitialized = true,
+                isFirebaseAvailable = false,
+                isGoogleSignInConfigured = webClientId != null
+            )
+        } else {
+            _uiState.value = _uiState.value.copy(
+                isFirebaseAvailable = true,
+                isGoogleSignInConfigured = webClientId != null
+            )
+            firebaseAuth.addAuthStateListener(authStateListener)
+        }
+
+        scope.launch {
+            entitlementRepository.entitlement.collect { verified ->
+                val currentUid = firebaseAuth?.currentUser?.uid
+                val safeEntitlement = if (currentUid != null && verified.uid == currentUid) {
+                    verified
+                } else {
+                    SubscriptionEntitlement.FREE
+                }
+                _uiState.value = _uiState.value.copy(entitlement = safeEntitlement)
+            }
+        }
+
+        scope.launch {
+            cloudSyncRepository.syncState.collect { sync ->
+                _uiState.value = _uiState.value.copy(syncState = sync)
+            }
+        }
+    }
+
+    val currentUid: String?
+        get() = firebaseAuth?.currentUser?.uid
+
+    fun resolveGoogleWebClientId(): String? {
+        val resId = appContext.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            appContext.packageName
+        )
+        if (resId != 0) {
+            val fromRes = runCatching { appContext.getString(resId) }.getOrNull()?.trim()
+            if (!fromRes.isNullOrBlank()) return fromRes
+        }
+        return BuildConfig.GOOGLE_WEB_CLIENT_ID.trim().takeIf { it.isNotBlank() }
+    }
+
+    suspend fun signInWithGoogle(activity: Activity) {
+        if (_uiState.value.isLoading) return
+        clearMessages()
+
+        val auth = firebaseAuth
+        if (auth == null) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.MISSING_CONFIG_MESSAGE
+            )
+            return
+        }
+
+        val webClientId = resolveGoogleWebClientId()
+        if (webClientId.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                isGoogleSignInConfigured = false,
+                errorMessage = AuthErrorMapper.MISSING_CONFIG_MESSAGE
+            )
+            return
+        }
+
+        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null, infoMessage = null)
+
+        try {
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(webClientId)
+                .setAutoSelectEnabled(false)
+                .build()
+
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+
+            val result = credentialManager.getCredential(
+                request = request,
+                context = activity
+            )
+
+            val credential = result.credential
+            if (credential !is CustomCredential ||
+                credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = AuthErrorMapper.INVALID_CREDENTIAL_MESSAGE
+                )
+                return
+            }
+
+            val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+            val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+            val authResult = auth.signInWithCredential(firebaseCredential).await()
+            val signedInUser = authResult.user
+            if (signedInUser == null) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = AuthErrorMapper.GENERIC_FAILURE_MESSAGE
+                )
+                return
+            }
+
+            val profile = signedInUser.toAccountProfile()
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                userProfile = profile,
+                infoMessage = "Signed in as ${profile.safeDisplayName}"
+            )
+            syncProfileDocument(profile)
+            val entitlementResult = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { auth },
+                triggerBackendRefresh = false
+            )
+            if (auth.currentUser?.uid == profile.uid) {
+                _uiState.value = _uiState.value.copy(entitlement = entitlementResult.entitlement)
+            }
+        } catch (_: GetCredentialCancellationException) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                infoMessage = AuthErrorMapper.CANCELLED_MESSAGE
+            )
+        } catch (_: NoCredentialException) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.NO_GOOGLE_ACCOUNT_MESSAGE
+            )
+        } catch (e: GoogleIdTokenParsingException) {
+            Log.w(TAG, "Invalid Google ID token format", e)
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.INVALID_CREDENTIAL_MESSAGE
+            )
+        } catch (e: FirebaseNetworkException) {
+            Log.w(TAG, "Network error during Google Sign-In", e)
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.NETWORK_ERROR_MESSAGE
+            )
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "FirebaseAuth failure: ${e.errorCode}", e)
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.mapErrorMessage(e.errorCode, e.message)
+            )
+        } catch (e: GetCredentialException) {
+            Log.w(TAG, "Credential Manager error: ${e.type}", e)
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.mapErrorMessage(e.type, e.message)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Unexpected Google Sign-In error", e)
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = AuthErrorMapper.mapErrorMessage(e.javaClass.simpleName, e.message)
+            )
+        }
+    }
+
+    suspend fun signOut() {
+        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null, infoMessage = null)
+        runCatching { firebaseAuth?.signOut() }
+        runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+        lastObservedUid = null
+        entitlementRepository.resetToFree()
+        cloudSyncRepository.resetState()
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            userProfile = null,
+            entitlement = SubscriptionEntitlement.FREE,
+            syncState = CloudSyncState(),
+            infoMessage = "Signed out securely."
+        )
+    }
+
+    suspend fun restorePurchases() {
+        val uid = firebaseAuth?.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to restore purchases."
+            )
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            isRestoringPurchases = true,
+            errorMessage = null,
+            infoMessage = null
+        )
+        val result = entitlementRepository.verifyEntitlementFromServer(
+            signedInUid = uid,
+            firebaseAuthProvider = { firebaseAuth },
+            triggerBackendRefresh = true
+        )
+        _uiState.value = _uiState.value.copy(
+            isRestoringPurchases = false,
+            entitlement = result.entitlement,
+            infoMessage = if (result.verifiedFromServer) result.message else null,
+            errorMessage = if (!result.verifiedFromServer) result.message else null
+        )
+    }
+
+    suspend fun syncAccountDataNow() {
+        val uid = firebaseAuth?.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to sync your account data."
+            )
+            return
+        }
+        cloudSyncRepository.syncAllToCloud(uid)
+    }
+
+    fun clearMessages() {
+        _uiState.value = _uiState.value.copy(errorMessage = null, infoMessage = null)
+    }
+
+    /**
+     * Updates the authenticated user's display name inside NOVA MUSIC and Firebase Auth
+     * while keeping the Firebase UID and Google account identity strictly unchanged.
+     */
+    suspend fun updateDisplayName(rawName: String) {
+        val user = firebaseAuth?.currentUser
+        if (user == null) {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to edit your profile."
+            )
+            return
+        }
+        val validationError = ProfileValidation.validateDisplayName(rawName)
+        if (validationError != null) {
+            _uiState.value = _uiState.value.copy(errorMessage = validationError)
+            return
+        }
+        val cleanName = ProfileValidation.sanitizeDisplayName(rawName)
+        _uiState.value = _uiState.value.copy(
+            isUpdatingProfile = true,
+            errorMessage = null,
+            infoMessage = null
+        )
+        try {
+            val request = UserProfileChangeRequest.Builder()
+                .setDisplayName(cleanName)
+                .build()
+            user.updateProfile(request).await()
+            val updated = user.toAccountProfile().copy(displayName = cleanName)
+            _uiState.value = _uiState.value.copy(
+                isUpdatingProfile = false,
+                userProfile = updated,
+                infoMessage = "Display name updated."
+            )
+            syncProfileDocument(updated)
+        } catch (err: Exception) {
+            Log.w(TAG, "Failed to update display name", err)
+            _uiState.value = _uiState.value.copy(
+                isUpdatingProfile = false,
+                errorMessage = AuthErrorMapper.mapErrorMessage(err.javaClass.simpleName, err.message)
+                    .takeIf { it == AuthErrorMapper.NETWORK_ERROR_MESSAGE }
+                    ?: "Could not update display name. Please try again."
+            )
+        }
+    }
+
+    /**
+     * Saves a user-selected avatar image privately under app storage scoped strictly to the
+     * authenticated Firebase UID so images persist cleanly across restarts without cross-account bleed.
+     */
+    suspend fun updateProfilePhoto(selectedUri: Uri?) {
+        val user = firebaseAuth?.currentUser
+        if (user == null || !NovaCloudPaths.isValidUid(user.uid)) {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to change your profile picture."
+            )
+            return
+        }
+        if (selectedUri == null) return
+
+        _uiState.value = _uiState.value.copy(
+            isUpdatingProfile = true,
+            errorMessage = null,
+            infoMessage = null
+        )
+        val savedFile = withContext(Dispatchers.IO) {
+            runCatching {
+                val target = customAvatarFile(user.uid) ?: return@runCatching null
+                target.parentFile?.mkdirs()
+                val input = appContext.contentResolver.openInputStream(selectedUri)
+                    ?: return@runCatching null
+                val bytes = input.use { stream ->
+                    val maxBytes = 5L * 1024L * 1024L // 5 MB safety bound
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalArgumentException("Selected image is too large (max 5 MB).")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                }
+                if (bytes.isEmpty()) return@runCatching null
+                target.writeBytes(bytes)
+                target
+            }.getOrNull()
+        }
+
+        if (savedFile == null || !savedFile.exists()) {
+            _uiState.value = _uiState.value.copy(
+                isUpdatingProfile = false,
+                errorMessage = "Could not load that image. Choose a smaller photo (max 5 MB) and try again."
+            )
+            return
+        }
+
+        val updated = user.toAccountProfile()
+        _uiState.value = _uiState.value.copy(
+            isUpdatingProfile = false,
+            userProfile = updated,
+            hasCustomPhoto = true,
+            infoMessage = "Profile picture updated."
+        )
+    }
+
+    /**
+     * Removes the custom local avatar for the current UID and reverts to the Google account photo.
+     */
+    suspend fun removeCustomProfilePhoto() {
+        val user = firebaseAuth?.currentUser ?: return
+        withContext(Dispatchers.IO) {
+            runCatching { customAvatarFile(user.uid)?.delete() }
+        }
+        val updated = user.toAccountProfile()
+        _uiState.value = _uiState.value.copy(
+            userProfile = updated,
+            hasCustomPhoto = false,
+            infoMessage = "Reverted to your Google profile picture."
+        )
+    }
+
+    /**
+     * Reloads the authenticated FirebaseUser directly from Firebase Auth servers so updated
+     * Google account information (name, email, avatar) reflects immediately with the same UID.
+     */
+    suspend fun refreshGoogleProfile() {
+        val user = firebaseAuth?.currentUser
+        if (user == null) {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to refresh your account."
+            )
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            isUpdatingProfile = true,
+            errorMessage = null,
+            infoMessage = null
+        )
+        try {
+            user.reload().await()
+            val refreshed = firebaseAuth.currentUser ?: user
+            val profile = refreshed.toAccountProfile()
+            _uiState.value = _uiState.value.copy(
+                isUpdatingProfile = false,
+                userProfile = profile,
+                hasCustomPhoto = customAvatarFile(profile.uid)?.exists() == true,
+                infoMessage = "Google account info refreshed."
+            )
+            syncProfileDocument(profile)
+            val entResult = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { firebaseAuth },
+                triggerBackendRefresh = false
+            )
+            if (firebaseAuth.currentUser?.uid == profile.uid) {
+                _uiState.value = _uiState.value.copy(entitlement = entResult.entitlement)
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "Failed to refresh Google profile", err)
+            _uiState.value = _uiState.value.copy(
+                isUpdatingProfile = false,
+                errorMessage = AuthErrorMapper.mapErrorMessage(err.javaClass.simpleName, err.message)
+                    .takeIf { it == AuthErrorMapper.NETWORK_ERROR_MESSAGE }
+                    ?: "Could not refresh Google account info. Please try again."
+            )
+        }
+    }
+
+    /**
+     * Stores only non-privileged identity metadata under `users/{uid}/private/profile`.
+     * Subscription tier, roles, and entitlement status are strictly forbidden here.
+     */
+    private suspend fun syncProfileDocument(profile: AccountProfile) = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext
+        if (!NovaCloudPaths.isValidUid(profile.uid)) return@withContext
+        val now = System.currentTimeMillis()
+        // Never upload private device file:// URIs to Firestore; store only remote https/http URLs.
+        val remotePhotoUrl = profile.photoUrl
+            ?.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            .orEmpty()
+            .take(500)
+        val payload = hashMapOf<String, Any>(
+            "uid" to profile.uid,
+            "displayName" to profile.safeDisplayName.take(120),
+            "email" to profile.email.take(254),
+            "photoUrl" to remotePhotoUrl,
+            "createdAtEpochMs" to profile.createdAtEpochMs.coerceAtLeast(0L),
+            "updatedAtEpochMs" to now
+        )
+        runCatching {
+            db.document(NovaCloudPaths.profile(profile.uid))
+                .set(payload, SetOptions.merge())
+                .await()
+        }.onFailure { err ->
+            Log.w(TAG, "Profile metadata sync skipped: ${err.message}")
+        }
+    }
+
+    private fun customAvatarFile(uid: String): File? {
+        if (!NovaCloudPaths.isValidUid(uid)) return null
+        return File(File(appContext.filesDir, "avatars"), "$uid.img")
+    }
+
+    private fun FirebaseUser.toAccountProfile(): AccountProfile {
+        val metadata = this.metadata
+        val localAvatar = customAvatarFile(this.uid)?.takeIf { it.exists() }
+        val resolvedPhoto = localAvatar?.let { Uri.fromFile(it).toString() }
+            ?: this.photoUrl?.toString()?.takeIf { ProfileValidation.isSafePhotoUrl(it) }
+        return AccountProfile(
+            uid = this.uid,
+            displayName = this.displayName.orEmpty(),
+            email = this.email.orEmpty(),
+            photoUrl = resolvedPhoto,
+            createdAtEpochMs = metadata?.creationTimestamp ?: 0L,
+            lastSignInEpochMs = metadata?.lastSignInTimestamp ?: 0L
+        )
+    }
+
+    companion object {
+        private const val TAG = "NovaAuthManager"
+    }
+}

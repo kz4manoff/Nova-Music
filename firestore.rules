@@ -1,0 +1,273 @@
+rules_version = '2';
+
+// NOVA MUSIC — Zero-Trust Firestore Security Rules
+// Project: nova-broadcast (reuses existing app/google-services.json)
+//
+// Security Guarantees:
+// 1. Default deny-all fallback for every unmatched collection/document.
+// 2. Strict per-UID private isolation: users can ONLY access /users/{uid}/private/** when
+//    request.auth != null && request.auth.uid == uid.
+// 3. Subscription entitlements (/users/{uid}/private/entitlement) are READ-ONLY for the owner.
+//    NO client can ever create, update, or delete entitlement documents or grant Premium.
+//    Only a trusted backend (Firebase Admin SDK / Cloud Function / Worker) can write them.
+// 4. Profile, Equalizer, Studio Pro, Favorites, Playlists, and History documents enforce strict
+//    key allowlists, type safety, string lengths, and bounded list sizes.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUid(uid) {
+      return uid is string
+        && uid.size() >= 4
+        && uid.size() <= 128
+        && uid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn()
+        && isValidUid(userId)
+        && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(values, maxItems) {
+      return values is list
+        && values.size() <= maxItems
+        && (values.size() == 0 || values[0] is string);
+    }
+
+    // ---- Validation Blueprints (called on BOTH create & update) ----
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAtEpochMs', 'updatedAtEpochMs'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAtEpochMs', 'updatedAtEpochMs'])
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.createdAtEpochMs is int && data.createdAtEpochMs >= 0
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidFavorites(data, userId) {
+      return data.keys().hasAll(['uid', 'songIds', 'updatedAtEpochMs'])
+        && data.keys().hasOnly(['uid', 'songIds', 'updatedAtEpochMs'])
+        && data.uid == userId
+        && isBoundedStringList(data.songIds, 500)
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidPlaylist(data, userId, playlistId) {
+      return data.keys().hasAll(['uid', 'playlistId', 'name', 'createdAtEpochMs', 'songIds', 'updatedAtEpochMs'])
+        && data.keys().hasOnly(['uid', 'playlistId', 'name', 'createdAtEpochMs', 'songIds', 'updatedAtEpochMs'])
+        && data.uid == userId
+        && data.playlistId == playlistId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.createdAtEpochMs is int && data.createdAtEpochMs >= 0
+        && isBoundedStringList(data.songIds, 500)
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidEqualizer(data, userId) {
+      return data.keys().hasAll(['uid', 'enabled', 'activePresetName', 'updatedAtEpochMs'])
+        && data.keys().hasOnly([
+          'uid',
+          'enabled',
+          'activePresetName',
+          'bassBoostStrength',
+          'virtualizerStrength',
+          'loudnessGainMillibels',
+          'preampGainDb',
+          'customPresetNames',
+          'updatedAtEpochMs'
+        ])
+        && data.uid == userId
+        && data.enabled is bool
+        && data.activePresetName is string && data.activePresetName.size() <= 80
+        && (!('bassBoostStrength' in data) || (data.bassBoostStrength is int && data.bassBoostStrength >= 0 && data.bassBoostStrength <= 1000))
+        && (!('virtualizerStrength' in data) || (data.virtualizerStrength is int && data.virtualizerStrength >= 0 && data.virtualizerStrength <= 1000))
+        && (!('loudnessGainMillibels' in data) || (data.loudnessGainMillibels is int && data.loudnessGainMillibels >= 0 && data.loudnessGainMillibels <= 1500))
+        && (!('preampGainDb' in data) || (data.preampGainDb is number && data.preampGainDb >= -12 && data.preampGainDb <= 12))
+        && (!('customPresetNames' in data) || isBoundedStringList(data.customPresetNames, 50))
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidStudioProSettings(data, userId) {
+      return data.keys().hasAll(['uid', 'updatedAtEpochMs'])
+        && data.keys().hasOnly([
+          'uid',
+          'reverbPreset',
+          'reverbIntensity',
+          'reverbRoomSize',
+          'reverbDecayTimeSec',
+          'reverbWetDryMix',
+          'spatialPreset',
+          'spatialWidth',
+          'spatialDepth',
+          'spatialBalance',
+          'spatialIntensity',
+          'globalFadeInEnabled',
+          'globalFadeInSeconds',
+          'globalFadeOutEnabled',
+          'globalFadeOutSeconds',
+          'crossfadeEnabled',
+          'crossfadeSeconds',
+          'updatedAtEpochMs'
+        ])
+        && data.uid == userId
+        && (!('reverbPreset' in data) || (data.reverbPreset is string && data.reverbPreset.size() <= 40))
+        && (!('reverbIntensity' in data) || (data.reverbIntensity is number && data.reverbIntensity >= 0 && data.reverbIntensity <= 1))
+        && (!('reverbRoomSize' in data) || (data.reverbRoomSize is number && data.reverbRoomSize >= 0 && data.reverbRoomSize <= 1))
+        && (!('reverbDecayTimeSec' in data) || (data.reverbDecayTimeSec is number && data.reverbDecayTimeSec >= 0 && data.reverbDecayTimeSec <= 12))
+        && (!('reverbWetDryMix' in data) || (data.reverbWetDryMix is number && data.reverbWetDryMix >= 0 && data.reverbWetDryMix <= 1))
+        && (!('spatialPreset' in data) || (data.spatialPreset is string && data.spatialPreset.size() <= 40))
+        && (!('spatialWidth' in data) || (data.spatialWidth is number && data.spatialWidth >= 0 && data.spatialWidth <= 2))
+        && (!('spatialDepth' in data) || (data.spatialDepth is number && data.spatialDepth >= 0 && data.spatialDepth <= 1))
+        && (!('spatialBalance' in data) || (data.spatialBalance is number && data.spatialBalance >= -1 && data.spatialBalance <= 1))
+        && (!('spatialIntensity' in data) || (data.spatialIntensity is number && data.spatialIntensity >= 0 && data.spatialIntensity <= 1))
+        && (!('globalFadeInEnabled' in data) || data.globalFadeInEnabled is bool)
+        && (!('globalFadeInSeconds' in data) || (data.globalFadeInSeconds is number && data.globalFadeInSeconds >= 0 && data.globalFadeInSeconds <= 10))
+        && (!('globalFadeOutEnabled' in data) || data.globalFadeOutEnabled is bool)
+        && (!('globalFadeOutSeconds' in data) || (data.globalFadeOutSeconds is number && data.globalFadeOutSeconds >= 0 && data.globalFadeOutSeconds <= 10))
+        && (!('crossfadeEnabled' in data) || data.crossfadeEnabled is bool)
+        && (!('crossfadeSeconds' in data) || (data.crossfadeSeconds is int && data.crossfadeSeconds >= 1 && data.crossfadeSeconds <= 12))
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidHistory(data, userId) {
+      return data.keys().hasAll(['uid', 'recentSongIds', 'totalTrackedCount', 'updatedAtEpochMs'])
+        && data.keys().hasOnly(['uid', 'recentSongIds', 'totalTrackedCount', 'updatedAtEpochMs'])
+        && data.uid == userId
+        && isBoundedStringList(data.recentSongIds, 200)
+        && data.totalTrackedCount is int && data.totalTrackedCount >= 0 && data.totalTrackedCount <= 1000000
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    // ---- Private Account Documents (strictly isolated per UID) ----
+
+    match /users/{userId}/private/profile {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'createdAtEpochMs', 'updatedAtEpochMs']);
+      allow delete: if false;
+    }
+
+    // SERVER-AUTHORITATIVE PREMIUM ENTITLEMENT:
+    // Clients can ONLY read their own entitlement document. Zero client writes allowed.
+    match /users/{userId}/private/entitlement {
+      allow get: if isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId}/private/favorites {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidFavorites(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidFavorites(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['songIds', 'updatedAtEpochMs']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/private/playlists/items/{playlistId} {
+      allow get: if isOwner(userId) && isValidId(playlistId);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create: if isOwner(userId) && isValidId(playlistId) && isValidPlaylist(incoming(), userId, playlistId);
+      allow update: if isOwner(userId)
+        && isValidId(playlistId)
+        && isValidPlaylist(incoming(), userId, playlistId)
+        && incoming().uid == existing().uid
+        && incoming().playlistId == existing().playlistId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'songIds', 'createdAtEpochMs', 'updatedAtEpochMs']);
+      allow delete: if isOwner(userId) && isValidId(playlistId);
+    }
+
+    match /users/{userId}/private/equalizer {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidEqualizer(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidEqualizer(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled',
+          'activePresetName',
+          'bassBoostStrength',
+          'virtualizerStrength',
+          'loudnessGainMillibels',
+          'preampGainDb',
+          'customPresetNames',
+          'updatedAtEpochMs'
+        ]);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/private/studioPro {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidStudioProSettings(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidStudioProSettings(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'reverbPreset',
+          'reverbIntensity',
+          'reverbRoomSize',
+          'reverbDecayTimeSec',
+          'reverbWetDryMix',
+          'spatialPreset',
+          'spatialWidth',
+          'spatialDepth',
+          'spatialBalance',
+          'spatialIntensity',
+          'globalFadeInEnabled',
+          'globalFadeInSeconds',
+          'globalFadeOutEnabled',
+          'globalFadeOutSeconds',
+          'crossfadeEnabled',
+          'crossfadeSeconds',
+          'updatedAtEpochMs'
+        ]);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/private/history {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidHistory(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidHistory(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['recentSongIds', 'totalTrackedCount', 'updatedAtEpochMs']);
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny-all fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.novamusic.player.auth.AuthUiState
 import com.novamusic.player.data.discover.DiscoverCategory
 import com.novamusic.player.data.discover.DiscoverDownloadItem
 import com.novamusic.player.data.discover.DiscoverDownloadStatus
@@ -66,6 +67,8 @@ import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSearchBar
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LiquidGlassTopBar
+import com.novamusic.player.ui.components.ProfileAvatarMenuButton
+import com.novamusic.player.ui.components.ProfileMenuActions
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.data.youtube.YouTubeVideoItem
 import com.novamusic.player.ui.youtube.YouTubeDiscoverContent
@@ -81,7 +84,10 @@ fun DiscoverScreen(
     bottomContentPadding: Dp,
     onPlayDiscoverTrack: ((YouTubeVideoItem, List<YouTubeVideoItem>) -> Unit)? = null,
     isActiveTab: Boolean = true,
-    onSubscreenOpenChange: (Boolean) -> Unit = {}
+    onSubscreenOpenChange: (Boolean) -> Unit = {},
+    authState: AuthUiState = AuthUiState(),
+    hasPendingUpdate: Boolean = false,
+    profileMenuActions: ProfileMenuActions? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val ytState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
@@ -141,12 +147,21 @@ fun DiscoverScreen(
                         onClick = { youTubeViewModel.loadDiscoverFeed(forceRefresh = true) }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    LiquidGlassIconButton(
-                        icon = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        size = 40.dp,
-                        onClick = onOpenSettings
-                    )
+                    if (profileMenuActions != null) {
+                        ProfileAvatarMenuButton(
+                            authState = authState,
+                            actions = profileMenuActions,
+                            size = 40.dp,
+                            hasPendingUpdate = hasPendingUpdate
+                        )
+                    } else {
+                        LiquidGlassIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            size = 40.dp,
+                            onClick = onOpenSettings
+                        )
+                    }
                 }
             )
 

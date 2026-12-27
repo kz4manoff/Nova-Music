@@ -3,6 +3,7 @@ package com.novamusic.player.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.novamusic.player.AppContainer
+import com.novamusic.player.ui.account.AccountViewModel
 import com.novamusic.player.ui.discover.DiscoverViewModel
 import com.novamusic.player.ui.effects.AudioEffectsViewModel
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
@@ -20,6 +21,13 @@ class NovaViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return when {
+            modelClass.isAssignableFrom(AccountViewModel::class.java) -> {
+                AccountViewModel(
+                    authManager = container.authManager,
+                    musicRepository = container.musicRepository,
+                    wrappedRepository = container.wrappedRepository
+                ) as T
+            }
             modelClass.isAssignableFrom(HomeViewModel::class.java) -> {
                 HomeViewModel(container.musicRepository, container.audioPlayerManager, container.preferencesRepository) as T
             }
@@ -39,7 +47,12 @@ class NovaViewModelFactory(
                 EqualizerViewModel(container.equalizerManager, container.musicRepository) as T
             }
             modelClass.isAssignableFrom(AudioEffectsViewModel::class.java) -> {
-                AudioEffectsViewModel(container.audioEffectsManager, container.audioPlayerManager) as T
+                AudioEffectsViewModel(
+                    container.audioEffectsManager,
+                    container.audioPlayerManager,
+                    container.preferencesRepository,
+                    container.authManager
+                ) as T
             }
             modelClass.isAssignableFrom(PlaylistsViewModel::class.java) -> {
                 PlaylistsViewModel(container.musicRepository, container.audioPlayerManager) as T

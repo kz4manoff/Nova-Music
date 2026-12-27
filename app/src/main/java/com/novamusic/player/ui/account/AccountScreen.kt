@@ -1,0 +1,1108 @@
+package com.novamusic.player.ui.account
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.novamusic.player.auth.AccountProfile
+import com.novamusic.player.auth.AuthUiState
+import com.novamusic.player.auth.CloudSyncState
+import com.novamusic.player.auth.CloudSyncStatus
+import com.novamusic.player.auth.SubscriptionTier
+import com.novamusic.player.ui.components.LiquidGlassButton
+import com.novamusic.player.ui.components.LiquidGlassIconButton
+import com.novamusic.player.ui.components.LiquidGlassSurface
+import com.novamusic.player.ui.components.LiquidGlassTopBar
+import com.novamusic.player.ui.components.LocalReducedMotion
+import com.novamusic.player.ui.components.rememberNovaHaptic
+import com.novamusic.player.ui.theme.LocalNovaColors
+import com.novamusic.player.ui.theme.NovaMonoTelemetry
+import com.novamusic.player.ui.theme.NovaRedGlow
+import com.novamusic.player.ui.theme.NovaRedPrimary
+import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AccountScreen(
+    viewModel: AccountViewModel,
+    onBack: () -> Unit,
+    bottomContentPadding: Dp
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val reducedMotion = LocalReducedMotion.current
+    val performHaptic = rememberNovaHaptic()
+
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    var uidCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uidCopied) {
+        if (uidCopied) {
+            delay(2_200L)
+            uidCopied = false
+        }
+    }
+
+    val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val resolvedBottomPadding = maxOf(bottomContentPadding, navBarInsetBottom) + 32.dp
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = resolvedBottomPadding),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item(key = "account_header") {
+            LiquidGlassTopBar(
+                title = if (uiState.isSignedIn) "Account" else "Sign In",
+                subtitle = if (uiState.isSignedIn) {
+                    "Google identity, subscription & private cloud sync"
+                } else {
+                    "Google-only secure sign-in for NOVA MUSIC"
+                },
+                leadingAction = {
+                    LiquidGlassIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = onBack
+                    )
+                }
+            )
+        }
+
+        // Inline error or confirmation feedback banner
+        item(key = "account_feedback") {
+            AnimatedVisibility(
+                visible = uiState.errorMessage != null || uiState.infoMessage != null,
+                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)) + shrinkVertically(tween(180))
+            ) {
+                val isError = uiState.errorMessage != null
+                val message = uiState.errorMessage ?: uiState.infoMessage.orEmpty()
+                AccountFeedbackBanner(
+                    message = message,
+                    isError = isError,
+                    onDismiss = { viewModel.clearMessages() },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+
+        item(key = "account_main_content") {
+            AnimatedContent(
+                targetState = uiState.userProfile,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.96f, animationSpec = tween(260))) togetherWith
+                            (fadeOut(tween(180)) + scaleOut(targetScale = 0.98f, animationSpec = tween(180)))
+                    }
+                },
+                label = "account_auth_transition"
+            ) { profile ->
+                if (profile == null) {
+                    GoogleSignInContent(
+                        uiState = uiState,
+                        onContinueWithGoogle = {
+                            performHaptic()
+                            if (activity != null) {
+                                viewModel.signInWithGoogle(activity)
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                } else {
+                    SignedInAccountContent(
+                        profile = profile,
+                        uiState = uiState,
+                        uidCopied = uidCopied,
+                        onCopyUid = {
+                            performHaptic()
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Firebase UID", profile.uid))
+                            uidCopied = true
+                        },
+                        onSyncNow = {
+                            performHaptic()
+                            viewModel.syncAccountDataNow()
+                        },
+                        onManageSubscription = {
+                            performHaptic()
+                            viewModel.openManageSubscriptions(context)
+                        },
+                        onRestorePurchases = {
+                            performHaptic()
+                            viewModel.restorePurchases()
+                        },
+                        onSignOutClick = {
+                            performHaptic()
+                            showSignOutDialog = true
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSignOutDialog) {
+        SignOutConfirmDialog(
+            email = uiState.userProfile?.email.orEmpty(),
+            onConfirm = {
+                performHaptic()
+                showSignOutDialog = false
+                viewModel.signOut()
+            },
+            onDismiss = { showSignOutDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun GoogleSignInContent(
+    uiState: AuthUiState,
+    onContinueWithGoogle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(30.dp),
+            highlighted = true,
+            accentTint = NovaRedPrimary,
+            elevation = 14.dp,
+            contentPadding = PaddingValues(24.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(NovaRedPrimary, NovaRedGlow))
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Your NOVA Account",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Sign in with Google to link your Studio Pro membership, sync your library preferences across devices, and keep your data private to your account.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                // Modern Google-Only Sign-In button
+                ContinueWithGoogleButton(
+                    loading = uiState.isLoading,
+                    enabled = !uiState.isLoading,
+                    onClick = onContinueWithGoogle,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!uiState.isGoogleSignInConfigured) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = NovaRedGlow,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp)
+                        )
+                        Text(
+                            text = "Firebase setup pending: enable Google Sign-In and register your app's SHA-1 fingerprint in Firebase Console to activate live sign-in.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Security & benefits summary
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            elevation = 8.dp,
+            contentPadding = PaddingValues(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Included With Google Sign-In",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                AccountBenefitItem(
+                    icon = Icons.Rounded.Shield,
+                    title = "Verified Identity & Security",
+                    description = "Powered by Firebase Authentication. No separate password to create or manage."
+                )
+                AccountBenefitItem(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Account-Linked Studio Pro",
+                    description = "Premium access is verified on the server and follows your Google account across devices."
+                )
+                AccountBenefitItem(
+                    icon = Icons.Rounded.CloudDone,
+                    title = "Private Cloud Sync",
+                    description = "Securely backs up playlists, favorites, EQ presets, Studio Pro settings, and listening history."
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignedInAccountContent(
+    profile: AccountProfile,
+    uiState: AuthUiState,
+    uidCopied: Boolean,
+    onCopyUid: () -> Unit,
+    onSyncNow: () -> Unit,
+    onManageSubscription: () -> Unit,
+    onRestorePurchases: () -> Unit,
+    onSignOutClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isPremium = uiState.isPremiumActive
+    val tier = if (isPremium) SubscriptionTier.PREMIUM else SubscriptionTier.FREE
+    val createdDateLabel = remember(profile.createdAtEpochMs) {
+        formatAccountDate(profile.createdAtEpochMs)
+    }
+    val expiresDateLabel = remember(uiState.entitlement.expiresAtEpochMs) {
+        uiState.entitlement.expiresAtEpochMs?.takeIf { it > 0L }?.let(::formatAccountDate)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Profile Card
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            highlighted = isPremium,
+            accentTint = if (isPremium) NovaRedPrimary else null,
+            elevation = 12.dp,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ProfileAvatar(
+                        photoUrl = profile.photoUrl,
+                        initials = profile.initials,
+                        isPremium = isPremium
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = profile.safeDisplayName,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = profile.email.ifBlank { "Google Account" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        MembershipStatusBadge(tier = tier, serverVerified = uiState.entitlement.isServerVerified)
+                    }
+                }
+
+                // Account metadata rows (UID + Created date)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.24f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onCopyUid),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Firebase UID",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = profile.uid,
+                                style = NovaMonoTelemetry.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = if (uidCopied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy UID",
+                            tint = if (uidCopied) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Account Created",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = createdDateLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (isPremium && expiresDateLabel != null) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Renews / Expires",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = expiresDateLabel,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = NovaRedGlow
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subscription & Studio Pro Membership
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            elevation = 8.dp,
+            contentPadding = PaddingValues(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isPremium) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPremium) "Studio Pro Active" else "NOVA Free Plan",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isPremium) {
+                                "Verified for your Firebase UID across all devices"
+                            } else {
+                                "Entitlements are verified on the server by Google account UID"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                LiquidGlassButton(
+                    onClick = onManageSubscription,
+                    highlighted = !isPremium,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ManageAccounts,
+                            contentDescription = null,
+                            tint = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Manage Subscription",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = if (!isPremium) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                LiquidGlassButton(
+                    onClick = onRestorePurchases,
+                    enabled = !uiState.isRestoringPurchases,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (uiState.isRestoringPurchases) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = NovaRedGlow
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Restore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (uiState.isRestoringPurchases) "Verifying…" else "Restore Purchases",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // Private Cloud Sync Card
+        CloudSyncCard(
+            syncState = uiState.syncState,
+            onSyncNow = onSyncNow
+        )
+
+        // Secure Sign Out
+        LiquidGlassButton(
+            onClick = onSignOutClick,
+            enabled = !uiState.isLoading,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 13.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                    contentDescription = null,
+                    tint = NovaRedGlow,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Sign Out",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = NovaRedGlow
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncCard(
+    syncState: CloudSyncState,
+    onSyncNow: () -> Unit
+) {
+    val isSyncing = syncState.status == CloudSyncStatus.SYNCING
+    val subtitleText = when (syncState.status) {
+        CloudSyncStatus.SYNCING -> "Syncing private account data…"
+        CloudSyncStatus.SYNCED -> if (syncState.lastSyncedEpochMs > 0L) {
+            "Last synced ${formatSyncTime(syncState.lastSyncedEpochMs)}"
+        } else {
+            "Private cloud backup up to date"
+        }
+        CloudSyncStatus.ERROR -> syncState.errorMessage ?: "Sync unavailable"
+        CloudSyncStatus.IDLE -> "Playlists, favorites, EQ, Studio Pro settings & history"
+    }
+
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        elevation = 8.dp,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (syncState.status == CloudSyncStatus.SYNCED) {
+                        Icons.Rounded.CloudDone
+                    } else {
+                        Icons.Rounded.CloudSync
+                    },
+                    contentDescription = null,
+                    tint = when (syncState.status) {
+                        CloudSyncStatus.SYNCED -> NovaRedGlow
+                        CloudSyncStatus.ERROR -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(21.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Private Cloud Sync",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (syncState.syncedSections.isNotEmpty()) {
+                Text(
+                    text = "Synced: ${syncState.syncedSections.joinToString(" • ")}",
+                    style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                    color = NovaRedGlow
+                )
+            }
+
+            LiquidGlassButton(
+                onClick = onSyncNow,
+                enabled = !isSyncing,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 11.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = NovaRedGlow
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isSyncing) "Syncing…" else "Sync Now",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWithGoogleButton(
+    loading: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(54.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = if (enabled) 0.96f else 0.55f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (loading) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.2.dp,
+                    color = Color(0xFF1F1F1F)
+                )
+                Text(
+                    text = "Signing in…",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF1F1F1F)
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GoogleLogoMark(modifier = Modifier.size(20.dp))
+                Text(
+                    text = "Continue with Google",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    ),
+                    color = Color(0xFF1F1F1F)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleLogoMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.18f
+        val inset = stroke * 0.55f
+        val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+        val topLeft = Offset(inset, inset)
+        val style = Stroke(width = stroke, cap = StrokeCap.Butt)
+
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = -140f,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = style
+        )
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 140f,
+            sweepAngle = 80f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = style
+        )
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 45f,
+            sweepAngle = 95f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = style
+        )
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -40f,
+            sweepAngle = 85f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = style
+        )
+        drawLine(
+            color = Color(0xFF4285F4),
+            start = Offset(size.width * 0.5f, size.height * 0.5f),
+            end = Offset(size.width - inset * 0.4f, size.height * 0.5f),
+            strokeWidth = stroke * 0.92f
+        )
+    }
+}
+
+@Composable
+private fun ProfileAvatar(
+    photoUrl: String?,
+    initials: String,
+    isPremium: Boolean
+) {
+    val novaColors = LocalNovaColors.current
+    Box(
+        modifier = Modifier
+            .size(64.dp)
+            .clip(CircleShape)
+            .background(
+                if (isPremium) Brush.linearGradient(listOf(NovaRedPrimary, NovaRedGlow))
+                else Brush.linearGradient(listOf(novaColors.recessedSurface, Color.White.copy(alpha = 0.14f)))
+            )
+            .border(
+                width = if (isPremium) 1.5.dp else 1.dp,
+                color = if (isPremium) NovaRedGlow.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initials,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = Color.White
+        )
+        if (!photoUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = photoUrl,
+                contentDescription = "Google profile picture",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MembershipStatusBadge(
+    tier: SubscriptionTier,
+    serverVerified: Boolean
+) {
+    val isPremium = tier == SubscriptionTier.PREMIUM
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isPremium) NovaRedPrimary.copy(alpha = 0.28f)
+                else Color.White.copy(alpha = 0.08f)
+            )
+            .border(
+                width = 0.8.dp,
+                color = if (isPremium) NovaRedPrimary.copy(alpha = 0.72f)
+                else Color.White.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = if (isPremium) Icons.Rounded.AutoAwesome else Icons.Rounded.Shield,
+            contentDescription = null,
+            tint = if (isPremium) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(12.dp)
+        )
+        Text(
+            text = if (isPremium) "PREMIUM" else if (serverVerified) "FREE PLAN" else "FREE (UNVERIFIED)",
+            style = NovaMonoTelemetry.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            color = if (isPremium) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun AccountBenefitItem(
+    icon: ImageVector,
+    title: String,
+    description: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = NovaRedGlow,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountFeedbackBanner(
+    message: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                else NovaRedPrimary.copy(alpha = 0.18f)
+            )
+            .border(
+                width = 0.8.dp,
+                color = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                else NovaRedPrimary.copy(alpha = 0.52f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = if (isError) MaterialTheme.colorScheme.error else NovaRedGlow,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun SignOutConfirmDialog(
+    email: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+        ) {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                highlighted = true,
+                accentTint = NovaRedPrimary,
+                elevation = 20.dp,
+                contentPadding = PaddingValues(22.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = "Sign Out?",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (email.isNotBlank()) {
+                            "Sign out of $email? Local music files remain on your device, and Studio Pro Premium features lock until a verified Premium account signs back in."
+                        } else {
+                            "Local music files remain on your device, and Studio Pro Premium features lock until a verified Premium account signs back in."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiquidGlassButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        LiquidGlassButton(
+                            onClick = onConfirm,
+                            highlighted = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "Sign Out",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAccountDate(epochMs: Long): String {
+    if (epochMs <= 0L) return "Unknown"
+    return runCatching {
+        DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(Date(epochMs))
+    }.getOrDefault("Unknown")
+}
+
+private fun formatSyncTime(epochMs: Long): String {
+    if (epochMs <= 0L) return "Never"
+    return runCatching {
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.getDefault())
+            .format(Date(epochMs))
+    }.getOrDefault("Recently")
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

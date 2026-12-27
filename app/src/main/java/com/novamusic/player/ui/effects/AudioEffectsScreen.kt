@@ -1,12 +1,15 @@
 package com.novamusic.player.ui.effects
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SurroundSound
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Icon
@@ -80,10 +84,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novamusic.player.audio.AudioEffectsState
 import com.novamusic.player.audio.AudioLevelsSnapshot
+import com.novamusic.player.audio.CrossfadePreset
 import com.novamusic.player.audio.ReverbPreset
 import com.novamusic.player.audio.SpatialPreset
 import com.novamusic.player.audio.TrackFadeConfig
 import com.novamusic.player.audio.TrackFadeEngine
+import com.novamusic.player.audio.TrackTransitionEngine
+import com.novamusic.player.data.model.RepeatModeOption
 import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
@@ -99,6 +106,7 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -106,10 +114,13 @@ import kotlin.math.sin
 fun AudioEffectsScreen(
     viewModel: AudioEffectsViewModel,
     onBack: () -> Unit,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenAccount: () -> Unit = {}
 ) {
     val fxState by viewModel.effectsState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val reducedMotion = LocalReducedMotion.current
     val performHaptic = rememberNovaHaptic()
 
@@ -276,6 +287,57 @@ fun AudioEffectsScreen(
             )
         }
 
+        // SMART CROSSFADE — DUAL-DECK EQUAL-POWER TRANSITIONS
+        item(key = "fx_smart_crossfade") {
+            val hasNextQueueTrackForPreview = playerState.queue.size > 1 && (
+                playerState.currentQueueIndex in 0 until playerState.queue.lastIndex ||
+                    playerState.repeatMode == RepeatModeOption.ALL
+                )
+            val canPreviewSmartCrossfade = appSettings.smoothTransitionsEnabled &&
+                currentSong != null &&
+                !currentSong.isYouTubeTrack &&
+                playerState.repeatMode != RepeatModeOption.ONE &&
+                hasNextQueueTrackForPreview
+            val crossfadePreviewHint = when {
+                !appSettings.smoothTransitionsEnabled ->
+                    "Enable Smart Crossfade to blend overlapping tracks"
+                currentSong == null ->
+                    "Play a local track to preview live crossfade"
+                currentSong.isYouTubeTrack ->
+                    "Live dual-deck overlap works with local library tracks"
+                playerState.repeatMode == RepeatModeOption.ONE ->
+                    "Turn off Repeat One to crossfade into the next track"
+                !hasNextQueueTrackForPreview ->
+                    "Add another local track in queue to preview live overlap"
+                else -> null
+            }
+
+            SmartCrossfadeCard(
+                enabled = appSettings.smoothTransitionsEnabled,
+                crossfadeSeconds = appSettings.crossfadeSeconds,
+                isPlaying = playerState.isPlaying,
+                visualizerPhase = visualizerPhase,
+                canPreview = canPreviewSmartCrossfade,
+                previewHint = crossfadePreviewHint,
+                onToggleEnabled = { checked ->
+                    performHaptic()
+                    viewModel.setSmartCrossfadeEnabled(checked)
+                },
+                onSelectDuration = { seconds ->
+                    viewModel.setSmartCrossfadeSeconds(seconds)
+                },
+                onPresetClick = { seconds ->
+                    performHaptic()
+                    viewModel.setSmartCrossfadeSeconds(seconds)
+                },
+                onPreviewClick = {
+                    performHaptic()
+                    viewModel.previewSmartCrossfade()
+                },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+
         // FADE IN / FADE OUT — GLOBAL DEFAULTS (FREE)
         item(key = "fx_fade_global") {
             GlobalFadeDefaultsCard(
@@ -338,10 +400,18 @@ fun AudioEffectsScreen(
 
     if (showPremiumDialog) {
         NovaPremiumEffectsDialog(
-            isPremiumUnlocked = fxState.isPremiumUnlocked,
-            onTogglePreviewUnlock = { unlock ->
+            isSignedIn = authState.isSignedIn,
+            accountEmail = authState.userProfile?.email,
+            isPremiumUnlocked = fxState.isPremiumUnlocked && authState.isPremiumActive,
+            isRestoring = authState.isRestoringPurchases,
+            onOpenAccount = {
                 performHaptic()
-                viewModel.setPremiumPreviewUnlocked(unlock)
+                showPremiumDialog = false
+                onOpenAccount()
+            },
+            onRestorePurchases = {
+                performHaptic()
+                viewModel.restorePurchases()
             },
             onDismiss = { showPremiumDialog = false }
         )
@@ -790,6 +860,318 @@ private fun SpatialAudioProCard(
                     onLockedTap = onLockedTap
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SmartCrossfadeCard(
+    enabled: Boolean,
+    crossfadeSeconds: Int,
+    isPlaying: Boolean,
+    visualizerPhase: Float,
+    canPreview: Boolean,
+    previewHint: String?,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectDuration: (Int) -> Unit,
+    onPresetClick: (Int) -> Unit,
+    onPreviewClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val novaColors = LocalNovaColors.current
+    val reducedMotion = LocalReducedMotion.current
+    val clampedSaved = TrackTransitionEngine.clampCrossfadeSeconds(crossfadeSeconds)
+    var sliderValue by remember(clampedSaved) { mutableFloatStateOf(clampedSaved.toFloat()) }
+    val displaySeconds = sliderValue.roundToInt().coerceIn(
+        TrackTransitionEngine.MIN_CROSSFADE_SECONDS,
+        TrackTransitionEngine.MAX_CROSSFADE_SECONDS
+    )
+    val activePreset = CrossfadePreset.fromSeconds(displaySeconds)
+
+    LiquidGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        highlighted = enabled,
+        accentTint = if (enabled) NovaRedPrimary else null,
+        elevation = 10.dp,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            EffectSectionHeader(
+                icon = Icons.Rounded.SwapHoriz,
+                title = "Smart Crossfade",
+                subtitle = if (enabled) {
+                    "${displaySeconds}s equal-power overlap • Auto & Next"
+                } else {
+                    "Genuine dual-deck overlapping transitions"
+                },
+                isPremiumBadge = false,
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                onLockedTap = {}
+            )
+
+            CrossfadeCurvePreviewCanvas(
+                enabled = enabled,
+                seconds = displaySeconds,
+                isPlaying = isPlaying,
+                visualizerPhase = visualizerPhase,
+                reducedMotion = reducedMotion
+            )
+
+            AnimatedVisibility(
+                visible = enabled,
+                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)) + shrinkVertically(tween(180))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Presets: Short (3s), Balanced (5s), Smooth (8s), Long (12s)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CrossfadePreset.entries.forEach { preset ->
+                            EffectPresetCard(
+                                title = preset.label,
+                                subtitle = "${preset.seconds}s",
+                                selected = activePreset == preset,
+                                locked = false,
+                                onClick = {
+                                    sliderValue = preset.seconds.toFloat()
+                                    onPresetClick(preset.seconds)
+                                }
+                            )
+                        }
+                    }
+
+                    // Duration slider: exact 1–12 seconds
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Overlap Duration",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${displaySeconds} s",
+                                style = NovaMonoTelemetry.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = NovaRedGlow
+                            )
+                        }
+                        Slider(
+                            value = sliderValue,
+                            onValueChange = { raw ->
+                                sliderValue = raw.coerceIn(
+                                    TrackTransitionEngine.MIN_CROSSFADE_SECONDS.toFloat(),
+                                    TrackTransitionEngine.MAX_CROSSFADE_SECONDS.toFloat()
+                                )
+                            },
+                            onValueChangeFinished = {
+                                onSelectDuration(displaySeconds)
+                            },
+                            valueRange = TrackTransitionEngine.MIN_CROSSFADE_SECONDS.toFloat()..
+                                TrackTransitionEngine.MAX_CROSSFADE_SECONDS.toFloat(),
+                            steps = TrackTransitionEngine.MAX_CROSSFADE_SECONDS -
+                                TrackTransitionEngine.MIN_CROSSFADE_SECONDS - 1,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = NovaRedPrimary,
+                                inactiveTrackColor = novaColors.recessedSurface
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${TrackTransitionEngine.MIN_CROSSFADE_SECONDS}s",
+                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = activePreset?.description ?: "Custom overlap",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${TrackTransitionEngine.MAX_CROSSFADE_SECONDS}s",
+                                style = NovaMonoTelemetry.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    LiquidGlassButton(
+                        onClick = onPreviewClick,
+                        enabled = canPreview,
+                        highlighted = canPreview,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 11.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = if (canPreview) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (canPreview) "Preview Crossfade" else "Preview Unavailable",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (canPreview) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (previewHint != null) {
+                        Text(
+                            text = previewHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(
+                        text = "Dual-deck equal-power blend overrides Fade In / Fade Out during overlap so volume automation never conflicts. " +
+                            "Automatically skips ultra-short tracks, Repeat One, same-track replays, and remote streams.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
+            if (!enabled && previewHint != null) {
+                Text(
+                    text = previewHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossfadeCurvePreviewCanvas(
+    enabled: Boolean,
+    seconds: Int,
+    isPlaying: Boolean,
+    visualizerPhase: Float,
+    reducedMotion: Boolean
+) {
+    val subtleOnSurface = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(66.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.24f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        val plotTop = 5f
+        val plotBottom = h - 5f
+        val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
+
+        // Baseline and midpoint
+        drawLine(
+            color = subtleOnSurface.copy(alpha = 0.2f),
+            start = Offset(0f, plotBottom),
+            end = Offset(w, plotBottom),
+            strokeWidth = 1.4f
+        )
+
+        val overlapFraction = (0.28f + ((seconds - 1f) / 11f) * 0.44f).coerceIn(0.28f, 0.72f)
+        val overlapStart = (1f - overlapFraction) * 0.5f
+        val overlapEnd = overlapStart + overlapFraction
+
+        // Subtle overlap zone highlight
+        drawRoundRect(
+            color = (if (enabled) NovaRedPrimary else subtleOnSurface).copy(alpha = if (enabled) 0.14f else 0.06f),
+            topLeft = Offset(overlapStart * w, plotTop),
+            size = Size(overlapFraction * w, plotHeight),
+            cornerRadius = CornerRadius(6f, 6f)
+        )
+
+        val outPath = Path()
+        val inPath = Path()
+        val steps = 64
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val p = ((t - overlapStart) / overlapFraction).coerceIn(0f, 1f)
+            val angle = p.toDouble() * (PI / 2.0)
+            val outGain = when {
+                t <= overlapStart -> 1f
+                t >= overlapEnd -> 0f
+                else -> cos(angle).toFloat()
+            }
+            val inGain = when {
+                t <= overlapStart -> 0f
+                t >= overlapEnd -> 1f
+                else -> sin(angle).toFloat()
+            }
+            val x = t * w
+            val outY = plotBottom - outGain * plotHeight
+            val inY = plotBottom - inGain * plotHeight
+            if (i == 0) {
+                outPath.moveTo(x, outY)
+                inPath.moveTo(x, inY)
+            } else {
+                outPath.lineTo(x, outY)
+                inPath.lineTo(x, inY)
+            }
+        }
+
+        val outgoingColor = if (enabled) subtleOnSurface.copy(alpha = 0.85f) else subtleOnSurface.copy(alpha = 0.4f)
+        drawPath(
+            path = outPath,
+            color = outgoingColor,
+            style = Stroke(width = 2.8f, cap = StrokeCap.Round)
+        )
+        drawPath(
+            path = inPath,
+            brush = Brush.horizontalGradient(
+                if (enabled) listOf(NovaRedGlow, NovaRedPrimary, Color(0xFFFF8591))
+                else listOf(subtleOnSurface.copy(alpha = 0.35f), subtleOnSurface.copy(alpha = 0.55f))
+            ),
+            style = Stroke(width = 3.4f, cap = StrokeCap.Round)
+        )
+
+        // Subtle live playhead sweep across the overlap zone while playing
+        if (enabled && isPlaying && !reducedMotion) {
+            val sweep = ((sin(visualizerPhase.toDouble() * 0.65) + 1.0) * 0.5).toFloat()
+            val markerX = (overlapStart + sweep * overlapFraction) * w
+            val markerAngle = sweep.toDouble() * (PI / 2.0)
+            val outMarkerY = plotBottom - cos(markerAngle).toFloat() * plotHeight
+            val inMarkerY = plotBottom - sin(markerAngle).toFloat() * plotHeight
+
+            drawLine(
+                color = Color.White.copy(alpha = 0.2f),
+                start = Offset(markerX, plotTop),
+                end = Offset(markerX, plotBottom),
+                strokeWidth = 1.4f
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.85f),
+                radius = 4.2f,
+                center = Offset(markerX, outMarkerY)
+            )
+            drawCircle(
+                color = NovaRedGlow,
+                radius = 4.8f,
+                center = Offset(markerX, inMarkerY)
+            )
         }
     }
 }
@@ -1386,8 +1768,12 @@ private fun ProLockChip(onClick: () -> Unit) {
 
 @Composable
 private fun NovaPremiumEffectsDialog(
+    isSignedIn: Boolean,
+    accountEmail: String?,
     isPremiumUnlocked: Boolean,
-    onTogglePreviewUnlock: (Boolean) -> Unit,
+    isRestoring: Boolean,
+    onOpenAccount: () -> Unit,
+    onRestorePurchases: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -1430,14 +1816,20 @@ private fun NovaPremiumEffectsDialog(
                         }
                         Column {
                             Text(
-                                text = "NOVA Premium Audio",
+                                text = "NOVA Studio Pro",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (isPremiumUnlocked) "Local preview mode enabled" else "Upgrade for studio-grade DSP",
+                                text = when {
+                                    isPremiumUnlocked -> "Active • Verified for your Google account"
+                                    isSignedIn -> "Free plan • ${accountEmail.orEmpty()}"
+                                    else -> "Sign in with Google to access Premium"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1449,7 +1841,11 @@ private fun NovaPremiumEffectsDialog(
                     }
 
                     Text(
-                        text = "Google Play Billing is not configured in this build. You can enable local preview mode below to test all real-time DSP features immediately (no payment is charged).",
+                        text = if (isSignedIn) {
+                            "NOVA Studio Pro entitlements are verified securely on the server by your Firebase UID and automatically restore on any device where you sign in with Google."
+                        } else {
+                            "Premium subscriptions are tied to your Google account (never stored only on this device). Sign in with Google to check or restore your subscription."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                     )
@@ -1459,29 +1855,35 @@ private fun NovaPremiumEffectsDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         LiquidGlassButton(
-                            onClick = onDismiss,
+                            onClick = if (isSignedIn && !isPremiumUnlocked) onRestorePurchases else onDismiss,
+                            enabled = !isRestoring,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(vertical = 12.dp)
                         ) {
                             Text(
-                                text = "Close",
+                                text = when {
+                                    isRestoring -> "Verifying…"
+                                    isSignedIn && !isPremiumUnlocked -> "Restore"
+                                    else -> "Close"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         LiquidGlassButton(
-                            onClick = {
-                                onTogglePreviewUnlock(!isPremiumUnlocked)
-                                onDismiss()
-                            },
+                            onClick = onOpenAccount,
                             highlighted = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.weight(1.4f),
                             contentPadding = PaddingValues(vertical = 12.dp)
                         ) {
                             Text(
-                                text = if (isPremiumUnlocked) "Disable Preview" else "Enable Preview",
+                                text = when {
+                                    !isSignedIn -> "Continue with Google"
+                                    isPremiumUnlocked -> "Manage Account"
+                                    else -> "Manage Subscription"
+                                },
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White
                             )

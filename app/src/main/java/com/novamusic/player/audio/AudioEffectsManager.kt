@@ -1,8 +1,11 @@
 package com.novamusic.player.audio
 
+import com.novamusic.player.auth.EntitlementVerifier
+import com.novamusic.player.auth.SubscriptionEntitlement
 import com.novamusic.player.data.preferences.PreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,16 +30,20 @@ class AudioEffectsManager(
     private val _state = MutableStateFlow(AudioEffectsState())
     val state: StateFlow<AudioEffectsState> = _state.asStateFlow()
 
+    private var entitlementObserverJob: Job? = null
+
     init {
         scope.launch {
             val saved = runCatching { preferencesRepository.getAudioEffectsPersistenceStateOnce() }.getOrNull()
             if (saved != null) {
+                // SECURITY: Never hydrate isPremiumUnlocked from local DataStore preferences.
+                // Entitlement comes strictly from server-verified Firebase UID records.
                 val hydrated = _state.value.copy(
                     reverb = saved.reverb.normalized(),
                     spatial = saved.spatial.normalized(),
                     globalFade = saved.globalFade.normalized(),
                     trackFadeOverrides = saved.trackFadeOverrides,
-                    isPremiumUnlocked = saved.premiumPreviewUnlocked
+                    isPremiumUnlocked = _state.value.isPremiumUnlocked
                 )
                 _state.value = hydrated
                 pushSettingsToProcessors(hydrated)
@@ -239,13 +246,44 @@ class AudioEffectsManager(
         return _state.value.trackFadeOverrides.containsKey(songId)
     }
 
-    // ---------------- Premium Entitlement (Local Preview Unlock — ready for Play Billing hook) ----------------
+    // ---------------- Server-Verified Premium Entitlement (Firebase UID-bound) ----------------
 
-    fun setPremiumPreviewUnlocked(unlocked: Boolean) {
-        val updated = _state.value.copy(isPremiumUnlocked = unlocked)
-        _state.value = updated
-        pushSettingsToProcessors(updated)
-        scope.launch { preferencesRepository.saveNovaPremiumPreviewUnlocked(unlocked) }
+    /**
+     * Binds Studio Pro entitlement unlocking strictly to verified server-side state
+     * associated with the currently authenticated Firebase UID.
+     * Local DataStore or client flags can never grant Premium access.
+     */
+    fun bindVerifiedEntitlement(
+        entitlementFlow: StateFlow<SubscriptionEntitlement>,
+        currentUidProvider: () -> String?
+    ) {
+        entitlementObserverJob?.cancel()
+        entitlementObserverJob = scope.launch {
+            entitlementFlow.collect { entitlement ->
+                val activeUid = currentUidProvider()
+                val verifiedPremium = EntitlementVerifier.verifyForUser(
+                    signedInUid = activeUid,
+                    entitlement = entitlement,
+                    nowEpochMs = System.currentTimeMillis()
+                )
+                if (_state.value.isPremiumUnlocked != verifiedPremium) {
+                    val updated = _state.value.copy(isPremiumUnlocked = verifiedPremium)
+                    _state.value = updated
+                    pushSettingsToProcessors(updated)
+                }
+            }
+        }
+    }
+
+    /**
+     * Immediately locks Studio Pro DSP features (e.g. on sign-out or account switch).
+     */
+    fun revokeSessionEntitlement() {
+        if (_state.value.isPremiumUnlocked) {
+            val updated = _state.value.copy(isPremiumUnlocked = false)
+            _state.value = updated
+            pushSettingsToProcessors(updated)
+        }
     }
 
     fun resetAllEffects() {
@@ -283,7 +321,7 @@ class AudioEffectsManager(
             spatial = saved.spatial.normalized(),
             globalFade = saved.globalFade.normalized(),
             trackFadeOverrides = saved.trackFadeOverrides,
-            isPremiumUnlocked = saved.premiumPreviewUnlocked
+            isPremiumUnlocked = _state.value.isPremiumUnlocked
         )
         _state.value = hydrated
         pushSettingsToProcessors(hydrated)

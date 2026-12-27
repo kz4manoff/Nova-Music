@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -121,7 +122,11 @@ fun SettingsScreen(
     onOpenStorage: () -> Unit,
     onOpenAppUpdates: () -> Unit,
     onOpenPrivacy: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    onOpenAccount: () -> Unit = {},
+    accountSubtitle: String = "Sign in with Google for cloud sync & Studio Pro",
+    accountBadge: String = "Sign In",
+    accountIsPremium: Boolean = false
 ) {
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val eqState by viewModel.eqState.collectAsStateWithLifecycle()
@@ -209,6 +214,28 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 onClick = onOpenAbout
             )
+        }
+
+        // Account & Subscription
+        item(key = "group_account") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NovaSectionHeader(title = "Account & Membership", icon = Icons.Rounded.ManageAccounts)
+                NovaSettingsCard {
+                    NovaSettingsCategoryRow(
+                        icon = Icons.Rounded.ManageAccounts,
+                        title = "NOVA Account",
+                        description = accountSubtitle,
+                        statusBadge = accountBadge,
+                        highlightIcon = accountIsPremium,
+                        onClick = onOpenAccount
+                    )
+                }
+            }
         }
 
         // Group 1: Look & Audio Experience

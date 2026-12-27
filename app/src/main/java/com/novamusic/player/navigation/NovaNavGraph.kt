@@ -88,6 +88,11 @@ import com.novamusic.player.ui.components.rememberReducedMotion
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.novamusic.player.ui.account.AccountScreen
+import com.novamusic.player.ui.account.AccountViewModel
+import com.novamusic.player.ui.account.ChangeProfileScreen
+import com.novamusic.player.ui.account.ViewProfileScreen
+import com.novamusic.player.ui.components.ProfileMenuActions
 import com.novamusic.player.ui.discover.DiscoverScreen
 import com.novamusic.player.ui.discover.DiscoverViewModel
 import com.novamusic.player.ui.effects.AudioEffectsScreen
@@ -145,6 +150,7 @@ fun NovaMainAppShell(
     val playerViewModel: PlayerViewModel = viewModel(factory = factory)
     val equalizerViewModel: EqualizerViewModel = viewModel(factory = factory)
     val audioEffectsViewModel: AudioEffectsViewModel = viewModel(factory = factory)
+    val accountViewModel: AccountViewModel = viewModel(factory = factory)
     val playlistsViewModel: PlaylistsViewModel = viewModel(factory = factory)
     val discoverViewModel: DiscoverViewModel = viewModel(factory = factory)
     val youTubeViewModel: YouTubeViewModel = viewModel(factory = factory)
@@ -155,6 +161,7 @@ fun NovaMainAppShell(
     val audioRoutingState by playerViewModel.audioRoutingState.collectAsStateWithLifecycle()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
     val appSettings by settingsViewModel.appSettings.collectAsStateWithLifecycle()
+    val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
     val updateState by container.updateManager.uiState.collectAsStateWithLifecycle()
     val youTubePlaybackRequest by youTubeViewModel.playbackRequest.collectAsStateWithLifecycle()
     val youTubeState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
@@ -263,6 +270,40 @@ fun NovaMainAppShell(
                 restoreState = true
             }
         }
+    }
+
+    val profileMenuActions = remember(navController, accountViewModel, reducedMotion) {
+        ProfileMenuActions(
+            onViewProfile = {
+                navController.navigate(NovaDestinations.PROFILE) { launchSingleTop = true }
+            },
+            onChangeProfile = {
+                navController.navigate(NovaDestinations.CHANGE_PROFILE) { launchSingleTop = true }
+            },
+            onOpenStudioPro = {
+                navController.navigate(NovaDestinations.AUDIO_EFFECTS) { launchSingleTop = true }
+            },
+            onOpenListeningHistory = {
+                navController.navigate(NovaDestinations.WRAPPED) { launchSingleTop = true }
+            },
+            onOpenPlaylists = { navigateTab(NovaDestinations.PLAYLISTS) },
+            onOpenFavorites = {
+                navController.navigate(NovaDestinations.FAVORITES_DETAIL) { launchSingleTop = true }
+            },
+            onOpenSettings = {
+                navController.navigate(NovaDestinations.SETTINGS) { launchSingleTop = true }
+            },
+            onOpenHelpSupport = {
+                navController.navigate(NovaDestinations.SETTINGS_ABOUT) { launchSingleTop = true }
+            },
+            onOpenPrivacy = {
+                navController.navigate(NovaDestinations.SETTINGS_PRIVACY) { launchSingleTop = true }
+            },
+            onSignOut = { accountViewModel.signOut() },
+            onSignIn = {
+                navController.navigate(NovaDestinations.ACCOUNT) { launchSingleTop = true }
+            }
+        )
     }
 
     LaunchedEffect(deepLinkTrigger, deepLinkRoute) {
@@ -646,6 +687,8 @@ fun NovaMainAppShell(
                                             }
                                         },
                                         onOpenLyricsForSong = { song -> lyricsTargetSong = song },
+                                        authState = accountState,
+                                        profileMenuActions = profileMenuActions,
                                         bottomContentPadding = miniPlayerHeight
                                     )
 
@@ -664,7 +707,10 @@ fun NovaMainAppShell(
                                             youTubeViewModel.playVideo(item, queue)
                                         },
                                         isActiveTab = isOnMainTabs && activeTabIndex == 1,
-                                        onSubscreenOpenChange = { isDiscoverSubscreenOpen = it }
+                                        onSubscreenOpenChange = { isDiscoverSubscreenOpen = it },
+                                        authState = accountState,
+                                        hasPendingUpdate = !pendingUpdateVersion.isNullOrBlank(),
+                                        profileMenuActions = profileMenuActions
                                     )
 
                                     2 -> {
@@ -718,6 +764,46 @@ fun NovaMainAppShell(
                         AudioEffectsScreen(
                             viewModel = audioEffectsViewModel,
                             onBack = { navController.popBackStack() },
+                            bottomContentPadding = miniPlayerHeight,
+                            onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) }
+                        )
+                    }
+
+                    composable(NovaDestinations.ACCOUNT) {
+                        AccountScreen(
+                            viewModel = accountViewModel,
+                            onBack = { navController.popBackStack() },
+                            bottomContentPadding = miniPlayerHeight
+                        )
+                    }
+
+                    composable(NovaDestinations.PROFILE) {
+                        ViewProfileScreen(
+                            viewModel = accountViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenChangeProfile = {
+                                navController.navigate(NovaDestinations.CHANGE_PROFILE) { launchSingleTop = true }
+                            },
+                            onOpenAccount = {
+                                navController.navigate(NovaDestinations.ACCOUNT) { launchSingleTop = true }
+                            },
+                            onOpenArtist = { artist ->
+                                navController.navigate(NovaDestinations.artistDetail(artist))
+                            },
+                            onOpenPlaylist = { pid ->
+                                navController.navigate(NovaDestinations.playlistDetail(pid))
+                            },
+                            onOpenWrapped = {
+                                navController.navigate(NovaDestinations.WRAPPED) { launchSingleTop = true }
+                            },
+                            bottomContentPadding = miniPlayerHeight
+                        )
+                    }
+
+                    composable(NovaDestinations.CHANGE_PROFILE) {
+                        ChangeProfileScreen(
+                            viewModel = accountViewModel,
+                            onBack = { navController.popBackStack() },
                             bottomContentPadding = miniPlayerHeight
                         )
                     }
@@ -746,7 +832,17 @@ fun NovaMainAppShell(
                             onOpenStorage = { navController.navigate(NovaDestinations.SETTINGS_STORAGE) },
                             onOpenAppUpdates = { navController.navigate(NovaDestinations.SETTINGS_UPDATES) },
                             onOpenPrivacy = { navController.navigate(NovaDestinations.SETTINGS_PRIVACY) },
-                            onOpenAbout = { navController.navigate(NovaDestinations.SETTINGS_ABOUT) }
+                            onOpenAbout = { navController.navigate(NovaDestinations.SETTINGS_ABOUT) },
+                            onOpenAccount = { navController.navigate(NovaDestinations.ACCOUNT) },
+                            accountSubtitle = accountState.userProfile?.let { profile ->
+                                profile.email.ifBlank { profile.safeDisplayName }
+                            } ?: "Sign in with Google for cloud sync & Studio Pro",
+                            accountBadge = when {
+                                accountState.isPremiumActive -> "Premium"
+                                accountState.isSignedIn -> "Free"
+                                else -> "Sign In"
+                            },
+                            accountIsPremium = accountState.isPremiumActive
                         )
                     }
 

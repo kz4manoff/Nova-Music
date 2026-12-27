@@ -46,10 +46,17 @@
 # Nova Wrapped Analytics & Models
 -keep class com.novamusic.player.wrapped.** { *; }
 
-# Firebase Cloud Messaging & NOVA BROADCAST push client
+# Firebase Cloud Messaging, Auth, Firestore & NOVA BROADCAST push client
 -keep class com.novamusic.player.push.** { *; }
+-keep class com.novamusic.player.auth.** { *; }
 -keep class com.google.firebase.messaging.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn com.google.firebase.**
+-dontwarn androidx.credentials.**
+-dontwarn com.google.android.libraries.identity.googleid.**
 
 # YouTube IFrame Player JavascriptInterface bridge
 -keepclassmembers class com.novamusic.player.ui.youtube.NovaYouTubeBridge {

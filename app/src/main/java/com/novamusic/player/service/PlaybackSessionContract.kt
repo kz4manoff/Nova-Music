@@ -19,4 +19,7 @@ object PlaybackSessionContract {
     const val ACTION_PREVIEW_FADE = "com.novamusic.player.action.PREVIEW_FADE"
     const val EXTRA_FADE_PREVIEW_IN_SEC = "extra_fade_preview_in_sec"
     const val EXTRA_FADE_PREVIEW_OUT_SEC = "extra_fade_preview_out_sec"
+
+    const val ACTION_SMART_CROSSFADE_NEXT = "com.novamusic.player.action.SMART_CROSSFADE_NEXT"
+    const val ACTION_PREVIEW_CROSSFADE = "com.novamusic.player.action.PREVIEW_CROSSFADE"
 }

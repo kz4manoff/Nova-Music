@@ -1,6 +1,7 @@
 package com.novamusic.player.ui.effects
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.novamusic.player.audio.AudioEffectsManager
 import com.novamusic.player.audio.AudioEffectsState
 import com.novamusic.player.audio.AudioLevelsSnapshot
@@ -8,16 +9,33 @@ import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.ReverbPreset
 import com.novamusic.player.audio.SpatialPreset
 import com.novamusic.player.audio.TrackFadeConfig
+import com.novamusic.player.audio.TrackTransitionEngine
+import com.novamusic.player.auth.AuthUiState
+import com.novamusic.player.auth.NovaAuthManager
 import com.novamusic.player.data.model.PlayerUiState
+import com.novamusic.player.data.preferences.AppSettings
+import com.novamusic.player.data.preferences.PreferencesRepository
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 class AudioEffectsViewModel(
     private val audioEffectsManager: AudioEffectsManager,
-    private val audioPlayerManager: AudioPlayerManager
+    private val audioPlayerManager: AudioPlayerManager,
+    private val preferencesRepository: PreferencesRepository,
+    private val authManager: NovaAuthManager
 ) : ViewModel() {
 
     val effectsState: StateFlow<AudioEffectsState> = audioEffectsManager.state
     val playerState: StateFlow<PlayerUiState> = audioPlayerManager.playerState
+    val authState: StateFlow<AuthUiState> = authManager.uiState
+    val appSettings: StateFlow<AppSettings> = preferencesRepository.appSettings
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppSettings()
+        )
 
     fun readLiveLevels(): AudioLevelsSnapshot = audioEffectsManager.readLiveLevels()
 
@@ -51,9 +69,30 @@ class AudioEffectsViewModel(
         audioPlayerManager.previewTrackFade(fadeInSeconds = inSec, fadeOutSeconds = outSec)
     }
 
-    // Premium preview entitlement & reset
-    fun setPremiumPreviewUnlocked(unlocked: Boolean) =
-        audioEffectsManager.setPremiumPreviewUnlocked(unlocked)
+    // Smart Crossfade (persisted via shared PreferencesRepository keys)
+    fun setSmartCrossfadeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSmoothTransitionsEnabled(enabled)
+        }
+    }
+
+    fun setSmartCrossfadeSeconds(seconds: Int) {
+        viewModelScope.launch {
+            val clamped = TrackTransitionEngine.clampCrossfadeSeconds(seconds)
+            preferencesRepository.setCrossfadeSeconds(clamped)
+        }
+    }
+
+    fun previewSmartCrossfade() {
+        audioPlayerManager.previewSmartCrossfade()
+    }
+
+    // Server-verified entitlement refresh (never grants Premium locally)
+    fun restorePurchases() {
+        viewModelScope.launch {
+            authManager.restorePurchases()
+        }
+    }
 
     fun resetAllEffects() = audioEffectsManager.resetAllEffects()
 }

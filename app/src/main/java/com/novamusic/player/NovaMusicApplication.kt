@@ -9,6 +9,9 @@ import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
 import com.novamusic.player.audio.LicensedAudioSourceResolver
 import com.novamusic.player.audio.OnlineAudioSourceResolver
+import com.novamusic.player.auth.EntitlementRepository
+import com.novamusic.player.auth.NovaAuthManager
+import com.novamusic.player.auth.NovaCloudSyncRepository
 import com.novamusic.player.data.discover.AndroidDiscoverHttpClient
 import com.novamusic.player.data.discover.DiscoverDownloadManager
 import com.novamusic.player.data.discover.DiscoverHttpClient
@@ -59,6 +62,20 @@ class AppContainer(context: Context) {
     )
     val equalizerManager: EqualizerManager = EqualizerManager(preferencesRepository)
     val audioEffectsManager: AudioEffectsManager = AudioEffectsManager(preferencesRepository)
+    val entitlementRepository: EntitlementRepository = EntitlementRepository(appContext)
+    val cloudSyncRepository: NovaCloudSyncRepository = NovaCloudSyncRepository(
+        context = appContext,
+        database = database,
+        musicRepository = musicRepository,
+        preferencesRepository = preferencesRepository,
+        equalizerManager = equalizerManager,
+        audioEffectsManager = audioEffectsManager
+    )
+    val authManager: NovaAuthManager = NovaAuthManager(
+        context = appContext,
+        entitlementRepository = entitlementRepository,
+        cloudSyncRepository = cloudSyncRepository
+    )
     val audioOutputManager: AudioOutputManager = AudioOutputManager(appContext)
     val widgetCoordinator: NovaWidgetCoordinator = NovaWidgetCoordinator(
         context = appContext,
@@ -135,6 +152,10 @@ class AppContainer(context: Context) {
     )
 
     init {
+        audioEffectsManager.bindVerifiedEntitlement(
+            entitlementFlow = entitlementRepository.entitlement,
+            currentUidProvider = { authManager.currentUid }
+        )
         audioPlayerManager.bindAudioSourceResolver(audioSourceResolver)
         audioPlayerManager.bindYouTubeHandlers(
             onPlay = { song, queue ->

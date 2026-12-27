@@ -101,6 +101,16 @@ val resolvedSpotifyClientId = System.getenv("SPOTIFY_CLIENT_ID")?.takeIf { it.is
     ?: (findProperty("SPOTIFY_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }?.trim()
     ?: ""
 
+val resolvedGoogleWebClientId = System.getenv("NOVA_GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("NOVA_GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_GOOGLE_WEB_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
+val resolvedPremiumVerifyUrl = System.getenv("NOVA_PREMIUM_VERIFY_URL")?.takeIf { it.isNotBlank() }?.trim()
+    ?: localProperties.getProperty("NOVA_PREMIUM_VERIFY_URL")?.takeIf { it.isNotBlank() }?.trim()
+    ?: (findProperty("NOVA_PREMIUM_VERIFY_URL") as String?)?.takeIf { it.isNotBlank() }?.trim()
+    ?: ""
+
 base {
     archivesName.set("NOVA-MUSIC-v$resolvedVersionName")
 }
@@ -129,6 +139,8 @@ android {
         buildConfigField("String", "SOUNDCLOUD_CLIENT_ID", "\"${resolvedSoundCloudClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         buildConfigField("String", "AUDIOMACK_CONSUMER_KEY", "\"${resolvedAudiomackConsumerKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"${resolvedSpotifyClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${resolvedGoogleWebClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "PREMIUM_VERIFY_URL", "\"${resolvedPremiumVerifyUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -237,9 +249,15 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
+    implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

@@ -269,7 +269,7 @@ class PreferencesRepository(private val context: Context) {
             smoothTransitionsEnabled = prefs[Keys.SMOOTH_TRANSITIONS_ENABLED]
                 ?: ((prefs[Keys.CROSSFADE_SECONDS] ?: 0) > 0),
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).let { saved ->
-                if (saved > 0) TrackTransitionEngine.snapCrossfadeSeconds(saved)
+                if (saved > 0) TrackTransitionEngine.clampCrossfadeSeconds(saved)
                 else TrackTransitionEngine.DEFAULT_CROSSFADE_SECONDS
             },
             smartSilenceEnabled = prefs[Keys.SMART_SILENCE_ENABLED] ?: false,
@@ -446,7 +446,7 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.SMOOTH_TRANSITIONS_ENABLED] = false
             } else {
                 prefs[Keys.SMOOTH_TRANSITIONS_ENABLED] = true
-                prefs[Keys.CROSSFADE_SECONDS] = TrackTransitionEngine.snapCrossfadeSeconds(seconds)
+                prefs[Keys.CROSSFADE_SECONDS] = TrackTransitionEngine.clampCrossfadeSeconds(seconds)
             }
         }
     }

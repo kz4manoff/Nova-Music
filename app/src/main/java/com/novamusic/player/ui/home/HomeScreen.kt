@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novamusic.player.R
+import com.novamusic.player.auth.AuthUiState
 import com.novamusic.player.data.model.Album
 import com.novamusic.player.data.model.Artist
 import com.novamusic.player.data.model.PlaylistWithSongs
@@ -92,6 +93,8 @@ import com.novamusic.player.ui.components.LiquidGlassSearchBar
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.LocalHapticEnabled
 import com.novamusic.player.ui.components.LocalReducedMotion
+import com.novamusic.player.ui.components.ProfileAvatarMenuButton
+import com.novamusic.player.ui.components.ProfileMenuActions
 import com.novamusic.player.ui.components.SongOptionsBottomSheet
 import com.novamusic.player.ui.components.TrackInfoDialog
 import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
@@ -119,6 +122,8 @@ fun HomeScreen(
     onOpenUpdates: (() -> Unit)? = null,
     onOpenWrapped: () -> Unit = {},
     onOpenLyricsForSong: (Song) -> Unit = {},
+    authState: AuthUiState = AuthUiState(),
+    profileMenuActions: ProfileMenuActions? = null,
     bottomContentPadding: Dp
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -158,10 +163,12 @@ fun HomeScreen(
         contentPadding = PaddingValues(bottom = bottomContentPadding + 28.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // Airy Floating iOS Header with top-right pink/purple frosted glass Settings trigger
+        // Airy Floating iOS Header with top-right profile avatar dropdown menu
         item {
             HomeFloatingHeader(
                 hasPendingUpdate = !availableUpdateVersion.isNullOrBlank(),
+                authState = authState,
+                profileMenuActions = profileMenuActions,
                 onOpenSettings = onOpenSettings
             )
         }
@@ -505,6 +512,8 @@ private fun NovaWrappedHomeCard(
 @Composable
 private fun HomeFloatingHeader(
     hasPendingUpdate: Boolean,
+    authState: AuthUiState,
+    profileMenuActions: ProfileMenuActions?,
     onOpenSettings: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -557,43 +566,52 @@ private fun HomeFloatingHeader(
 
         Spacer(modifier = Modifier.width(10.dp))
 
-        LiquidGlassSurface(
-            modifier = Modifier.size(42.dp),
-            shape = RoundedCornerShape(15.dp),
-            highlighted = hasPendingUpdate,
-            accentTint = NovaRedPrimary,
-            elevation = 12.dp,
-            onClick = onOpenSettings
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xCC181818),
-                                NovaRedSecondary.copy(alpha = if (hasPendingUpdate) 0.30f else 0.16f)
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
+        if (profileMenuActions != null) {
+            ProfileAvatarMenuButton(
+                authState = authState,
+                actions = profileMenuActions,
+                size = 42.dp,
+                hasPendingUpdate = hasPendingUpdate
+            )
+        } else {
+            LiquidGlassSurface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(15.dp),
+                highlighted = hasPendingUpdate,
+                accentTint = NovaRedPrimary,
+                elevation = 12.dp,
+                onClick = onOpenSettings
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Open Settings",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-                if (hasPendingUpdate) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(7.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(NovaRedGlow)
-                            .border(1.dp, Color.Black.copy(alpha = 0.72f), CircleShape)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xCC181818),
+                                    NovaRedSecondary.copy(alpha = if (hasPendingUpdate) 0.30f else 0.16f)
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Open Settings",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
+                    if (hasPendingUpdate) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(7.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(NovaRedGlow)
+                                .border(1.dp, Color.Black.copy(alpha = 0.72f), CircleShape)
+                        )
+                    }
                 }
             }
         }

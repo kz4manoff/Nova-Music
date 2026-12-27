@@ -745,6 +745,19 @@ class AudioPlayerManager(
 
     fun skipToNext() {
         val controller = mediaController ?: return
+        val canSmartCrossfade = currentSettings.smoothTransitionsEnabled &&
+            currentSettings.crossfadeSeconds > 0 &&
+            controller.isPlaying &&
+            controller.hasNextMediaItem() &&
+            controller.repeatMode != Player.REPEAT_MODE_ONE &&
+            !isStopAfterCurrentTrackActive()
+        if (canSmartCrossfade) {
+            controller.sendCustomCommand(
+                SessionCommand(PlaybackSessionContract.ACTION_SMART_CROSSFADE_NEXT, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+            return
+        }
         if (controller.hasNextMediaItem()) {
             controller.seekToNextMediaItem()
         } else if (controller.mediaItemCount > 0) {
@@ -765,6 +778,14 @@ class AudioPlayerManager(
         } else {
             controller.seekTo(0L)
         }
+    }
+
+    fun previewSmartCrossfade() {
+        val controller = mediaController ?: return
+        controller.sendCustomCommand(
+            SessionCommand(PlaybackSessionContract.ACTION_PREVIEW_CROSSFADE, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
     }
 
     fun cyclePlaybackMode() {
