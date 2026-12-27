@@ -223,6 +223,11 @@ export async function applyAdminEntitlementChange(params: {
       source: "admin",
       grantedBy: actor.actorId,
       serverVerified: true,
+      isPro: false,
+      permanent: false,
+      plan: "free",
+      provider: "admin",
+      subscriptionStatus: "revoked",
     };
 
     await db.setDocument(entitlementPath(req.uid), revokedDoc as unknown as Record<string, unknown>);
@@ -291,6 +296,11 @@ export async function applyAdminEntitlementChange(params: {
     source: "admin",
     grantedBy: actor.actorId,
     serverVerified: true,
+    isPro: true,
+    permanent: accessType === "lifetime",
+    plan: accessType === "lifetime" ? "permanent" : "temporary",
+    provider: "admin",
+    subscriptionStatus: "active",
   };
 
   await db.setDocument(entitlementPath(req.uid), nextDoc as unknown as Record<string, unknown>);

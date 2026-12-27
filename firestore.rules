@@ -161,6 +161,14 @@ service cloud.firestore {
         && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
     }
 
+    // ---- Root User Document (read-only for owner; server/Admin Console writes only) ----
+    // Supports manual/permanent Studio PRO grants stored directly on /users/{uid}.
+    // NO client can ever create, update, delete, or list user documents.
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
     // ---- Private Account Documents (strictly isolated per UID) ----
 
     match /users/{userId}/private/profile {

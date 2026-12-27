@@ -249,9 +249,13 @@ fun StudioProScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    if (isPro && accessState.isLifetimeAdminPro) {
+                    if (isPro && accessState.isPermanentPro) {
                         Text(
-                            text = "Lifetime access • Verified by NOVA Admin",
+                            text = if (accessState.isPermanentManualPro) {
+                                "Permanent access • Verified for your account"
+                            } else {
+                                "Lifetime access • Verified by NOVA Admin"
+                            },
                             style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                             color = NovaRedGlow
                         )
@@ -409,7 +413,7 @@ fun StudioProScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                    } else {
+                    } else if (!accessState.isPermanentPro) {
                         LiquidGlassButton(
                             onClick = {
                                 performHaptic()

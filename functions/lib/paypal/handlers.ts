@@ -488,25 +488,26 @@ export async function processVerifiedPayPalEvent(params: {
       };
     }
 
-    // Keep manual Admin PRO grants strictly separate from PayPal subscription lifecycle events.
-    // Never downgrade or overwrite an active admin grant when a PayPal webhook fires.
-    const isActiveAdminGrant = existing != null &&
-      (existing.source === "admin" || existing.source === "admin_grant") &&
+    // Keep manual Admin/permanent PRO grants strictly separate from PayPal subscription lifecycle events.
+    // Never downgrade or overwrite an active admin or permanent manual grant when a PayPal webhook fires.
+    const isActiveManualOrAdminGrant = existing != null &&
+      (existing.source === "admin" || existing.source === "admin_grant" || existing.source === "manual") &&
       existing.serverVerified &&
       existing.tier === "PRO" &&
       existing.status === "active" &&
       (existing.accessType === "lifetime" ||
+        existing.permanent === true ||
         existing.expiresAtEpochMs === null ||
         existing.expiresAtEpochMs === 0 ||
         existing.expiresAtEpochMs > nowEpochMs);
 
-    if (isActiveAdminGrant) {
+    if (isActiveManualOrAdminGrant) {
       await db.setDocument(eventRefPath, {
         eventId,
         eventType,
         uid,
         status: "processed",
-        reason: "admin_grant_preserved",
+        reason: existing.source === "manual" ? "manual_grant_preserved" : "admin_grant_preserved",
         processedAtEpochMs: nowEpochMs,
         eventTimeMs,
       });

@@ -10,6 +10,7 @@ import {
   type FirestoreClient,
   adminGrantPath,
   entitlementPath,
+  parseStoredEntitlement,
 } from "../lib/paypal/firestore";
 import { processVerifiedPayPalEvent } from "../lib/paypal/handlers";
 import type { PagesFunctionContext, PayPalWebhookEnv } from "../lib/paypal/types";
@@ -135,6 +136,11 @@ test("admin grants support Lifetime PRO, Temporary PRO, UID isolation, revoke, F
   assert.equal(entA?.expiresAtEpochMs, null);
   assert.equal(entA?.source, "admin");
   assert.equal(entA?.serverVerified, true);
+  assert.equal(entA?.isPro, true);
+  assert.equal(entA?.permanent, true);
+  assert.equal(entA?.plan, "permanent");
+  assert.equal(entA?.provider, "admin");
+  assert.equal(entA?.subscriptionStatus, "active");
   assert.equal(db.docs.has(adminGrantPath(uidA, String(lifetimeRes.body.grantId))), true);
 
   // 2. Grant Temporary PRO to UID B (isolated from UID A)
@@ -212,4 +218,42 @@ test("admin grants support Lifetime PRO, Temporary PRO, UID isolation, revoke, F
   });
   assert.equal(founderRevoke.httpStatus, 409);
   assert.equal(db.docs.get(entitlementPath("founder_uid_001"))?.tier, "FOUNDER_PRO");
+
+  // 6. Manual permanent Firestore grant parses accurately and is protected from PayPal downgrades
+  const manualUid = "manual_perm_uid_001";
+  const manualDoc = {
+    uid: manualUid,
+    isPro: true,
+    permanent: true,
+    plan: "permanent",
+    provider: "manual",
+    subscriptionStatus: "active",
+    expiresAtEpochMs: null,
+    paypalSubscriptionId: null,
+  };
+  const parsedManual = parseStoredEntitlement(manualDoc);
+  assert.equal(parsedManual?.tier, "PRO");
+  assert.equal(parsedManual?.status, "active");
+  assert.equal(parsedManual?.source, "manual");
+  assert.equal(parsedManual?.accessType, "lifetime");
+  assert.equal(parsedManual?.expiresAtEpochMs, null);
+  assert.equal(parsedManual?.serverVerified, true);
+  assert.equal(parsedManual?.isPro, true);
+  assert.equal(parsedManual?.permanent, true);
+
+  await db.setDocument(entitlementPath(manualUid), manualDoc);
+  const paypalOverManual = await processVerifiedPayPalEvent({
+    env: ADMIN_ENV,
+    db,
+    nowEpochMs: t0 + 4_000,
+    event: {
+      id: "WH-EVT-PP-MANUAL",
+      event_type: "BILLING.SUBSCRIPTION.CANCELLED",
+      create_time: "2026-12-27T12:00:04Z",
+      resource: { id: "I-SUB-MANUAL-SEP", custom_id: manualUid },
+    },
+  });
+  assert.equal(paypalOverManual.httpStatus, 200);
+  assert.equal(paypalOverManual.body.preserved, true);
+  assert.equal(db.docs.get(entitlementPath(manualUid))?.isPro, true);
 });

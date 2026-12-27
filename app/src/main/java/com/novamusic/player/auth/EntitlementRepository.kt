@@ -54,10 +54,19 @@ class EntitlementRepository(
     val entitlement: StateFlow<SubscriptionEntitlement> = _entitlement.asStateFlow()
 
     @Volatile
-    private var activeListenerRegistration: ListenerRegistration? = null
+    private var privateListenerRegistration: ListenerRegistration? = null
+
+    @Volatile
+    private var userDocListenerRegistration: ListenerRegistration? = null
 
     @Volatile
     private var listeningUid: String? = null
+
+    @Volatile
+    private var latestPrivateEntitlement: SubscriptionEntitlement? = null
+
+    @Volatile
+    private var latestUserDocEntitlement: SubscriptionEntitlement? = null
 
     @Volatile
     private var expiryTimerJob: Job? = null
@@ -68,21 +77,28 @@ class EntitlementRepository(
     }
 
     /**
-     * Stops any active Firestore entitlement listener and cancels pending expiry timers.
+     * Stops active Firestore entitlement listeners and cancels pending expiry timers.
      * Must be called immediately on sign-out or account switch to prevent cross-account bleed.
      */
     @Synchronized
     fun stopRealtimeListener() {
         expiryTimerJob?.cancel()
         expiryTimerJob = null
-        activeListenerRegistration?.remove()
-        activeListenerRegistration = null
+        privateListenerRegistration?.remove()
+        privateListenerRegistration = null
+        userDocListenerRegistration?.remove()
+        userDocListenerRegistration = null
+        latestPrivateEntitlement = null
+        latestUserDocEntitlement = null
         listeningUid = null
     }
 
     /**
-     * Attaches a real-time Firestore listener strictly scoped to [signedInUid] at
-     * `/users/{uid}/private/entitlement`. Re-attaches automatically when the UID changes.
+     * Attaches real-time Firestore listeners strictly scoped to [signedInUid] on both:
+     *  - `/users/{uid}/private/entitlement` (canonical server / PayPal / Play Billing / Admin API doc)
+     *  - `/users/{uid}` (manual / permanent Studio PRO grants written on the root user document)
+     *
+     * Re-attaches automatically whenever the authenticated Firebase UID changes.
      */
     @Synchronized
     fun startRealtimeListener(
@@ -98,7 +114,10 @@ class EntitlementRepository(
             resetToFree()
             return
         }
-        if (listeningUid == signedInUid && activeListenerRegistration != null) {
+        if (listeningUid == signedInUid &&
+            privateListenerRegistration != null &&
+            userDocListenerRegistration != null
+        ) {
             return
         }
 
@@ -106,47 +125,90 @@ class EntitlementRepository(
         val firestore = safeFirestore() ?: return
         listeningUid = signedInUid
 
-        activeListenerRegistration = firestore
-            .document(NovaCloudPaths.entitlement(signedInUid))
-            .addSnapshotListener { snapshot, error ->
-                // Discard stale callbacks if account changed or signed out.
-                if (listeningUid != signedInUid || auth.currentUser?.uid != signedInUid) {
-                    return@addSnapshotListener
-                }
-                if (error != null) {
-                    // Do not optimistically unlock on error; keep strict server-verified state.
-                    return@addSnapshotListener
-                }
-                if (snapshot == null) {
-                    return@addSnapshotListener
-                }
-                // Never accept optimistic local pending writes as entitlement proof.
-                if (snapshot.metadata.hasPendingWrites()) {
-                    return@addSnapshotListener
-                }
+        privateListenerRegistration = attachDocumentListener(
+            firestore = firestore,
+            path = NovaCloudPaths.entitlement(signedInUid),
+            signedInUid = signedInUid,
+            auth = auth,
+            isPrivateDoc = true
+        )
+        userDocListenerRegistration = attachDocumentListener(
+            firestore = firestore,
+            path = NovaCloudPaths.userDocument(signedInUid),
+            signedInUid = signedInUid,
+            auth = auth,
+            isPrivateDoc = false
+        )
+    }
 
-                val nowMs = System.currentTimeMillis()
-                if (!snapshot.exists() || snapshot.data == null) {
-                    val free = SubscriptionEntitlement(
+    private fun attachDocumentListener(
+        firestore: FirebaseFirestore,
+        path: String,
+        signedInUid: String,
+        auth: FirebaseAuth,
+        isPrivateDoc: Boolean
+    ): ListenerRegistration = firestore
+        .document(path)
+        .addSnapshotListener { snapshot, error ->
+            // Discard stale callbacks if account changed or signed out.
+            if (listeningUid != signedInUid || auth.currentUser?.uid != signedInUid) {
+                return@addSnapshotListener
+            }
+            if (error != null || snapshot == null) {
+                // Do not optimistically unlock or wipe out a valid entitlement from the other document.
+                return@addSnapshotListener
+            }
+            // Never accept optimistic local pending writes as entitlement proof.
+            if (snapshot.metadata.hasPendingWrites()) {
+                return@addSnapshotListener
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val parsed: SubscriptionEntitlement? = if (!snapshot.exists() || snapshot.data == null) {
+                // Never let an empty local cache snapshot erase an already-verified PRO state.
+                if (snapshot.metadata.isFromCache) {
+                    val current = _entitlement.value
+                    if (current.uid == signedInUid && current.isActivePremium(signedInUid, nowMs)) {
+                        return@addSnapshotListener
+                    }
+                }
+                null
+            } else {
+                val normalized = normalizeServerFields(snapshot.data.orEmpty())
+                EntitlementVerifier.fromServerMap(
+                    expectedUid = signedInUid,
+                    fields = normalized,
+                    nowEpochMs = nowMs
+                )
+            }
+
+            val resolved = synchronized(this) {
+                if (listeningUid != signedInUid) return@addSnapshotListener
+                if (isPrivateDoc) {
+                    latestPrivateEntitlement = parsed
+                } else {
+                    latestUserDocEntitlement = parsed
+                }
+                val merged = EntitlementVerifier.resolveEffectiveEntitlement(
+                    expectedUid = signedInUid,
+                    privateEntitlement = latestPrivateEntitlement,
+                    userDocEntitlement = latestUserDocEntitlement,
+                    nowEpochMs = nowMs
+                )
+                if (merged === SubscriptionEntitlement.FREE) {
+                    SubscriptionEntitlement(
                         uid = signedInUid,
                         tier = SubscriptionTier.FREE,
                         status = SubscriptionEntitlement.STATUS_NONE,
                         verifiedAtEpochMs = nowMs,
                         isServerVerified = !snapshot.metadata.isFromCache
                     )
-                    applyVerifiedEntitlement(signedInUid, free, nowMs)
-                    return@addSnapshotListener
+                } else {
+                    merged
                 }
-
-                val normalized = normalizeServerFields(snapshot.data.orEmpty())
-                val parsed = EntitlementVerifier.fromServerMap(
-                    expectedUid = signedInUid,
-                    fields = normalized,
-                    nowEpochMs = nowMs
-                )
-                applyVerifiedEntitlement(signedInUid, parsed, nowMs)
             }
-    }
+            applyVerifiedEntitlement(signedInUid, resolved, nowMs)
+        }
 
     private fun applyVerifiedEntitlement(
         signedInUid: String,
@@ -165,10 +227,11 @@ class EntitlementRepository(
         expiryTimerJob?.cancel()
         expiryTimerJob = null
 
-        val isFounder = entitlement.isFounderProForUser(signedInUid)
-        val isLifetimeAdmin = entitlement.isLifetimeAdminGrant
+        if (entitlement.isPermanentPro || entitlement.isFounderProForUser(signedInUid)) {
+            return
+        }
         val expiresAt = entitlement.expiresAtEpochMs
-        if (isFounder || isLifetimeAdmin || expiresAt == null || expiresAt <= nowMs) {
+        if (expiresAt == null || expiresAt <= nowMs) {
             return
         }
         if (!entitlement.isActivePremium(signedInUid, nowMs)) {
@@ -187,7 +250,8 @@ class EntitlementRepository(
                 _entitlement.value = current.copy(
                     tier = SubscriptionTier.FREE,
                     status = SubscriptionEntitlement.STATUS_EXPIRED,
-                    isAutoRenewing = false
+                    isAutoRenewing = false,
+                    isPro = false
                 )
             }
         }
@@ -244,10 +308,12 @@ class EntitlementRepository(
             }
 
         return@withContext try {
-            val snapshot = firestore
-                .document(NovaCloudPaths.entitlement(signedInUid))
-                .get(Source.SERVER)
-                .await()
+            val privateFetch = runCatching {
+                firestore.document(NovaCloudPaths.entitlement(signedInUid)).get(Source.SERVER).await()
+            }
+            val userDocFetch = runCatching {
+                firestore.document(NovaCloudPaths.userDocument(signedInUid)).get(Source.SERVER).await()
+            }
 
             val activeUserNow = auth.currentUser?.uid
             if (activeUserNow != signedInUid) {
@@ -261,7 +327,65 @@ class EntitlementRepository(
             }
 
             val nowMs = System.currentTimeMillis()
-            if (!snapshot.exists() || snapshot.data == null) {
+            if (privateFetch.isFailure && userDocFetch.isFailure) {
+                val err = privateFetch.exceptionOrNull() ?: userDocFetch.exceptionOrNull()
+                val errMsg = err?.message.orEmpty()
+                val isPermissionDenied = errMsg.contains("PERMISSION_DENIED", ignoreCase = true)
+                val existing = _entitlement.value
+                // Keep an already-verified active entitlement for the SAME UID across transient offline
+                // errors so stale/failed refreshes never downgrade valid PRO access.
+                if (!isPermissionDenied && existing.uid == signedInUid && existing.isActivePremium(signedInUid, nowMs)) {
+                    return@withContext EntitlementRefreshResult(
+                        entitlement = existing,
+                        verifiedFromServer = false,
+                        message = "Offline: keeping previously verified Studio PRO access."
+                    )
+                }
+                _entitlement.value = SubscriptionEntitlement.FREE
+                return@withContext EntitlementRefreshResult(
+                    entitlement = SubscriptionEntitlement.FREE,
+                    verifiedFromServer = false,
+                    message = AuthErrorMapper.mapErrorMessage(err?.javaClass?.simpleName, errMsg)
+                        .takeIf { it == AuthErrorMapper.NETWORK_ERROR_MESSAGE }
+                        ?: "Could not reach subscription server. Showing Free tier until verified."
+                )
+            }
+
+            val privateSnap = privateFetch.getOrNull()
+            val userDocSnap = userDocFetch.getOrNull()
+
+            val parsedPrivate = if (privateSnap != null && privateSnap.exists() && privateSnap.data != null) {
+                EntitlementVerifier.fromServerMap(
+                    expectedUid = signedInUid,
+                    fields = normalizeServerFields(privateSnap.data.orEmpty()),
+                    nowEpochMs = nowMs
+                )
+            } else {
+                null
+            }
+
+            val parsedUserDoc = if (userDocSnap != null && userDocSnap.exists() && userDocSnap.data != null) {
+                EntitlementVerifier.fromServerMap(
+                    expectedUid = signedInUid,
+                    fields = normalizeServerFields(userDocSnap.data.orEmpty()),
+                    nowEpochMs = nowMs
+                )
+            } else {
+                null
+            }
+
+            val merged = synchronized(this) {
+                if (privateFetch.isSuccess) latestPrivateEntitlement = parsedPrivate
+                if (userDocFetch.isSuccess) latestUserDocEntitlement = parsedUserDoc
+                EntitlementVerifier.resolveEffectiveEntitlement(
+                    expectedUid = signedInUid,
+                    privateEntitlement = latestPrivateEntitlement,
+                    userDocEntitlement = latestUserDocEntitlement,
+                    nowEpochMs = nowMs
+                )
+            }
+
+            if (merged === SubscriptionEntitlement.FREE) {
                 val free = SubscriptionEntitlement(
                     uid = signedInUid,
                     tier = SubscriptionTier.FREE,
@@ -277,27 +401,31 @@ class EntitlementRepository(
                 )
             }
 
-            val normalized = normalizeServerFields(snapshot.data.orEmpty())
-            val parsed = EntitlementVerifier.fromServerMap(
-                expectedUid = signedInUid,
-                fields = normalized,
-                nowEpochMs = nowMs
-            )
-            applyVerifiedEntitlement(signedInUid, parsed, nowMs)
-            val activePremium = parsed.isActivePremium(signedInUid, nowMs)
-            val isFounder = parsed.isFounderProForUser(signedInUid)
+            applyVerifiedEntitlement(signedInUid, merged, nowMs)
+            val activePremium = merged.isActivePremium(signedInUid, nowMs)
+            val isFounder = merged.isFounderProForUser(signedInUid)
             EntitlementRefreshResult(
-                entitlement = parsed,
+                entitlement = merged,
                 verifiedFromServer = true,
                 message = when {
                     isFounder -> "FOUNDER PRO access verified for your Google account."
-                    parsed.isLifetimeAdminGrant && activePremium -> "Lifetime Studio PRO access verified for your Google account."
+                    merged.isPermanentManualGrant && activePremium -> "Permanent Studio PRO access verified for your Google account."
+                    merged.isLifetimeAdminGrant && activePremium -> "Lifetime Studio PRO access verified for your Google account."
                     activePremium -> "Studio PRO verified for your Google account."
                     else -> "Account is on the Free plan."
                 }
             )
         } catch (err: Exception) {
-            // Fail closed on network/permission error — never unlock Premium optimistically.
+            val nowMs = System.currentTimeMillis()
+            val existing = _entitlement.value
+            val isPermissionDenied = err.message.orEmpty().contains("PERMISSION_DENIED", ignoreCase = true)
+            if (!isPermissionDenied && existing.uid == signedInUid && existing.isActivePremium(signedInUid, nowMs)) {
+                return@withContext EntitlementRefreshResult(
+                    entitlement = existing,
+                    verifiedFromServer = false,
+                    message = "Offline: keeping previously verified Studio PRO access."
+                )
+            }
             _entitlement.value = SubscriptionEntitlement.FREE
             EntitlementRefreshResult(
                 entitlement = SubscriptionEntitlement.FREE,
@@ -336,7 +464,10 @@ class EntitlementRepository(
         private val TIMESTAMP_KEYS = listOf(
             "verifiedAtEpochMs",
             "startedAtEpochMs",
-            "expiresAtEpochMs"
+            "expiresAtEpochMs",
+            "updatedAtEpochMs",
+            "revokedAtEpochMs",
+            "createdAtEpochMs"
         )
         // Avoid overflow/unnecessary long timers (> 24 days); foreground resume & snapshots re-check.
         private const val MAX_TIMER_DELAY_MS = 24L * 24L * 60L * 60L * 1000L

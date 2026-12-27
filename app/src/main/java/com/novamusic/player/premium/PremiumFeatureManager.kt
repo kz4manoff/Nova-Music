@@ -125,6 +125,16 @@ data class PremiumAccessState(
             (source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN ||
                 source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN_GRANT)
 
+    val isPermanentManualPro: Boolean
+        get() = tier == SubscriptionTier.PRO &&
+            isServerVerified &&
+            source.lowercase() == SubscriptionEntitlement.SOURCE_MANUAL &&
+            (accessType?.lowercase() == SubscriptionEntitlement.ACCESS_TYPE_LIFETIME || status.lowercase() == SubscriptionEntitlement.STATUS_ACTIVE) &&
+            expiresAtEpochMs == null
+
+    val isPermanentPro: Boolean
+        get() = isFounderPro || isLifetimeAdminPro || isPermanentManualPro
+
     val isExpired: Boolean
         get() = !isProActive && status.lowercase() == SubscriptionEntitlement.STATUS_EXPIRED
 
@@ -139,6 +149,7 @@ data class PremiumAccessState(
         get() = when (tier) {
             SubscriptionTier.FOUNDER_PRO -> "Permanent Founder PRO access unlocked"
             SubscriptionTier.PRO -> when {
+                isPermanentManualPro -> "Permanent Studio PRO access unlocked"
                 isLifetimeAdminPro -> "Lifetime Studio PRO access unlocked"
                 status.lowercase() == SubscriptionEntitlement.STATUS_CANCELED -> "Active until period end"
                 status.lowercase() == SubscriptionEntitlement.STATUS_GRACE -> "Active (billing grace period)"
@@ -220,12 +231,14 @@ class PremiumFeatureManager(
         } else {
             SubscriptionTier.FREE
         }
-        val isLifetimeAdmin = effectiveTier == SubscriptionTier.PRO &&
-            entitlement.isLifetimeAdminGrant
+        val isPermanentGranted = effectiveTier == SubscriptionTier.PRO &&
+            (entitlement.isLifetimeAdminGrant || entitlement.isPermanentManualGrant)
         val effectiveStatus = when {
             effectiveTier == SubscriptionTier.FOUNDER_PRO -> SubscriptionEntitlement.STATUS_ACTIVE
+            isPermanentGranted -> SubscriptionEntitlement.STATUS_ACTIVE
             !effectiveTier.isPaidOrFounder &&
                 entitlement.tier != SubscriptionTier.FOUNDER_PRO &&
+                !entitlement.isPermanent &&
                 entitlement.accessType?.lowercase() != SubscriptionEntitlement.ACCESS_TYPE_LIFETIME &&
                 entitlement.expiresAtEpochMs != null &&
                 entitlement.expiresAtEpochMs > 0L &&
@@ -240,8 +253,8 @@ class PremiumFeatureManager(
             source = entitlement.source,
             productId = entitlement.productId,
             startedAtEpochMs = entitlement.startedAtEpochMs,
-            expiresAtEpochMs = if (effectiveTier == SubscriptionTier.FOUNDER_PRO || isLifetimeAdmin) null else entitlement.expiresAtEpochMs,
-            isAutoRenewing = entitlement.isAutoRenewing && effectiveTier == SubscriptionTier.PRO && !isLifetimeAdmin,
+            expiresAtEpochMs = if (effectiveTier == SubscriptionTier.FOUNDER_PRO || isPermanentGranted) null else entitlement.expiresAtEpochMs,
+            isAutoRenewing = entitlement.isAutoRenewing && effectiveTier == SubscriptionTier.PRO && !isPermanentGranted,
             isServerVerified = entitlement.isServerVerified && entitlement.uid == signedInUid,
             lastCheckedEpochMs = nowEpochMs
         )

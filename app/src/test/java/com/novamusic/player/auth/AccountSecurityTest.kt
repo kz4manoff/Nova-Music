@@ -237,9 +237,204 @@ class AccountSecurityTest {
             NovaCloudPaths.playlistDoc("user_one", "42"),
             NovaCloudPaths.playlistDoc("user_two", "42")
         )
+        assertEquals("users/user_one", NovaCloudPaths.userDocument("user_one"))
         assertEquals("users/user_one/private/entitlement", NovaCloudPaths.entitlement("user_one"))
         assertEquals("users/user_one/private/transactions/items", NovaCloudPaths.transactionsCollection("user_one"))
         assertEquals("users/user_one/private/playlists/items/42", NovaCloudPaths.playlistDoc("user_one", "42"))
+    }
+
+    @Test
+    fun permanentManualProGrantWorksWithoutPaypalIdOrExpirationDate() {
+        val manualDoc = mapOf<String, Any?>(
+            "uid" to "owner_firebase_uid",
+            "isPro" to true,
+            "permanent" to true,
+            "plan" to "permanent",
+            "provider" to "manual",
+            "subscriptionStatus" to "active",
+            "expiresAtEpochMs" to null,
+            "paypalSubscriptionId" to null
+        )
+        val parsed = EntitlementVerifier.fromServerMap("owner_firebase_uid", manualDoc, nowMs)
+        val twentyYearsLater = nowMs + 20L * 365L * 24L * 60L * 60L * 1000L
+
+        assertEquals(SubscriptionTier.PRO, parsed.tier)
+        assertEquals(SubscriptionEntitlement.STATUS_ACTIVE, parsed.status)
+        assertEquals(SubscriptionEntitlement.ACCESS_TYPE_LIFETIME, parsed.accessType)
+        assertEquals(SubscriptionEntitlement.SOURCE_MANUAL, parsed.source)
+        assertTrue(parsed.isPro)
+        assertTrue(parsed.isPermanent)
+        assertTrue(parsed.isPermanentManualGrant)
+        assertTrue(parsed.isPermanentPro)
+        assertEquals(null, parsed.expiresAtEpochMs)
+        assertEquals(null, parsed.paypalSubscriptionId)
+        assertTrue(parsed.isActivePremium("owner_firebase_uid", nowMs))
+        assertTrue(parsed.isActivePremium("owner_firebase_uid", twentyYearsLater))
+        assertEquals(SubscriptionTier.PRO, parsed.effectiveTierForUser("owner_firebase_uid", twentyYearsLater))
+
+        // Must never unlock for a different UID or signed-out session
+        assertFalse(parsed.isActivePremium("other_uid_999", nowMs))
+        assertFalse(parsed.isActivePremium(null, nowMs))
+
+        // Leftover tier == "FREE" must not suppress an explicit permanent active manual grant
+        val staleTierField = manualDoc + ("tier" to "FREE")
+        val parsedWithStaleTier = EntitlementVerifier.fromServerMap("owner_firebase_uid", staleTierField, nowMs)
+        assertTrue(parsedWithStaleTier.isActivePremium("owner_firebase_uid", nowMs))
+
+        // Revoked, expired, isPro=false, or explicitly serverVerified=false MUST fail closed
+        assertFalse(
+            EntitlementVerifier.fromServerMap(
+                "owner_firebase_uid",
+                manualDoc + ("subscriptionStatus" to "revoked"),
+                nowMs
+            ).isActivePremium("owner_firebase_uid", nowMs)
+        )
+        assertFalse(
+            EntitlementVerifier.fromServerMap(
+                "owner_firebase_uid",
+                manualDoc + ("isPro" to false),
+                nowMs
+            ).isActivePremium("owner_firebase_uid", nowMs)
+        )
+        assertFalse(
+            EntitlementVerifier.fromServerMap(
+                "owner_firebase_uid",
+                manualDoc + ("serverVerified" to false),
+                nowMs
+            ).isActivePremium("owner_firebase_uid", nowMs)
+        )
+    }
+
+    @Test
+    fun temporaryExpiredRevokedAndPaypalActiveEntitlementsEvaluateAccurately() {
+        // Active PayPal subscription (canonical server schema)
+        val paypalActive = EntitlementVerifier.fromServerMap(
+            expectedUid = "paypal_user_1",
+            fields = mapOf(
+                "uid" to "paypal_user_1",
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "paypal_server",
+                "paypalSubscriptionId" to "I-BW452GLLEP1G",
+                "verifiedAtEpochMs" to nowMs - 1_000L,
+                "expiresAtEpochMs" to oneMonthLaterMs,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        assertTrue(paypalActive.isActivePremium("paypal_user_1", nowMs))
+        assertEquals(SubscriptionTier.PRO, paypalActive.tier)
+        assertEquals("I-BW452GLLEP1G", paypalActive.paypalSubscriptionId)
+
+        // Expired temporary PRO
+        val expiredTemp = EntitlementVerifier.fromServerMap(
+            expectedUid = "temp_user_1",
+            fields = mapOf(
+                "uid" to "temp_user_1",
+                "tier" to "PRO",
+                "status" to "active",
+                "accessType" to "temporary",
+                "source" to "admin",
+                "verifiedAtEpochMs" to yesterdayMs,
+                "expiresAtEpochMs" to yesterdayMs + 3_600_000L,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        assertFalse(expiredTemp.isActivePremium("temp_user_1", nowMs))
+        assertEquals(SubscriptionTier.FREE, expiredTemp.tier)
+        assertEquals(SubscriptionEntitlement.STATUS_EXPIRED, expiredTemp.status)
+
+        // Revoked PRO
+        val revoked = EntitlementVerifier.fromServerMap(
+            expectedUid = "revoked_user_1",
+            fields = mapOf(
+                "uid" to "revoked_user_1",
+                "tier" to "FREE",
+                "status" to "revoked",
+                "source" to "admin",
+                "verifiedAtEpochMs" to nowMs,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        assertFalse(revoked.isActivePremium("revoked_user_1", nowMs))
+        assertEquals(SubscriptionEntitlement.STATUS_REVOKED, revoked.status)
+    }
+
+    @Test
+    fun resolveEffectiveEntitlementPreservesManualPermanentProAgainstStaleFreeOrPaypalRevoked() {
+        val uid = "owner_uid_42"
+        val manualPermanent = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "isPro" to true,
+                "permanent" to true,
+                "plan" to "permanent",
+                "provider" to "manual",
+                "subscriptionStatus" to "active",
+                "expiresAtEpochMs" to null
+            ),
+            nowEpochMs = nowMs
+        )
+        val staleFreePrivate = SubscriptionEntitlement(
+            uid = uid,
+            tier = SubscriptionTier.FREE,
+            status = SubscriptionEntitlement.STATUS_NONE,
+            verifiedAtEpochMs = nowMs,
+            isServerVerified = true
+        )
+        val resolvedOverFree = EntitlementVerifier.resolveEffectiveEntitlement(
+            expectedUid = uid,
+            privateEntitlement = staleFreePrivate,
+            userDocEntitlement = manualPermanent,
+            nowEpochMs = nowMs
+        )
+        assertTrue(resolvedOverFree.isActivePremium(uid, nowMs))
+        assertTrue(resolvedOverFree.isPermanentManualGrant)
+
+        val paypalRevoked = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "FREE",
+                "status" to "revoked",
+                "source" to "paypal_server",
+                "verifiedAtEpochMs" to nowMs - 1_000L,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        val resolvedOverPaypal = EntitlementVerifier.resolveEffectiveEntitlement(
+            expectedUid = uid,
+            privateEntitlement = paypalRevoked,
+            userDocEntitlement = manualPermanent,
+            nowEpochMs = nowMs
+        )
+        assertTrue(resolvedOverPaypal.isActivePremium(uid, nowMs))
+
+        // Newer explicit admin revocation properly locks the account
+        val adminRevoked = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "FREE",
+                "status" to "revoked",
+                "source" to "admin",
+                "verifiedAtEpochMs" to nowMs + 5_000L,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs + 5_000L
+        )
+        val resolvedAfterAdminRevoke = EntitlementVerifier.resolveEffectiveEntitlement(
+            expectedUid = uid,
+            privateEntitlement = adminRevoked,
+            userDocEntitlement = manualPermanent,
+            nowEpochMs = nowMs + 5_000L
+        )
+        assertFalse(resolvedAfterAdminRevoke.isActivePremium(uid, nowMs + 5_000L))
+        assertEquals(SubscriptionEntitlement.STATUS_REVOKED, resolvedAfterAdminRevoke.status)
     }
 
     @Test

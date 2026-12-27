@@ -260,4 +260,71 @@ class PremiumFeatureManagerTest {
         manager.applyEntitlement(missingExpiry, "temp_user_001", nowMs)
         assertFalse(manager.isProActive(nowMs))
     }
+
+    @Test
+    fun permanentManualProUnlocksAllStudioProFeaturesWithoutExpiryOrPaypal() {
+        val uid = "manual_owner_uid_01"
+        val manualGrant = com.novamusic.player.auth.EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "isPro" to true,
+                "permanent" to true,
+                "plan" to "permanent",
+                "provider" to "manual",
+                "subscriptionStatus" to "active",
+                "expiresAtEpochMs" to null,
+                "paypalSubscriptionId" to null
+            ),
+            nowEpochMs = nowMs
+        )
+        val savedSettings = AppSettings(
+            gaplessPlayback = true,
+            smoothTransitionsEnabled = true,
+            crossfadeSeconds = 8,
+            smartSilenceEnabled = true
+        )
+        val manager = managerFor(uid)
+        manager.applyEntitlement(manualGrant, uid, nowMs)
+
+        val twentyYearsLater = nowMs + 20L * 365L * 24L * 60L * 60L * 1000L
+        assertTrue(manager.isProActive(twentyYearsLater))
+        assertTrue(manager.accessState.value.isPermanentPro)
+        assertTrue(manager.accessState.value.isPermanentManualPro)
+        assertEquals("STUDIO PRO", manager.accessState.value.badgeLabel)
+        assertEquals(null, manager.accessState.value.expiresAtEpochMs)
+        assertFalse(manager.accessState.value.isAutoRenewing)
+
+        // Every single paid Studio PRO feature is unlocked
+        PremiumFeature.paidFeatures.forEach { feature ->
+            assertTrue("Expected permanent manual PRO to unlock ${feature.name}", manager.canUse(feature, twentyYearsLater))
+            assertFalse(manager.isFeatureLocked(feature, twentyYearsLater))
+        }
+        assertTrue(manager.effectiveGaplessEnabled(savedSettings, twentyYearsLater))
+        assertTrue(manager.effectiveSmartCrossfadeEnabled(savedSettings, twentyYearsLater))
+        assertTrue(manager.effectiveSmartSilenceEnabled(savedSettings, twentyYearsLater))
+        assertEquals(PlaybackMode.SMART_SHUFFLE, manager.effectivePlaybackMode(PlaybackMode.SMART_SHUFFLE, twentyYearsLater))
+
+        // Revoked manual grant locks every paid feature while keeping free features unlocked
+        val revokedManual = com.novamusic.player.auth.EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "isPro" to false,
+                "permanent" to true,
+                "plan" to "permanent",
+                "provider" to "manual",
+                "subscriptionStatus" to "revoked",
+                "expiresAtEpochMs" to null
+            ),
+            nowEpochMs = nowMs
+        )
+        manager.applyEntitlement(revokedManual, uid, nowMs)
+        assertFalse(manager.isProActive(nowMs))
+        PremiumFeature.paidFeatures.forEach { feature ->
+            assertFalse("Expected revoked manual PRO to lock ${feature.name}", manager.canUse(feature, nowMs))
+        }
+        assertTrue(manager.canUse(PremiumFeature.ADVANCED_LISTENING_STATS, nowMs))
+        assertTrue(manager.canUse(PremiumFeature.PREMIUM_THEMES, nowMs))
+    }
 }

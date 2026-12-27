@@ -598,29 +598,79 @@ export function paymentIndexPath(paymentId: string): string {
 }
 
 export function parseStoredEntitlement(raw: Record<string, unknown> | null): EntitlementDocument | null {
-  if (!raw || typeof raw.uid !== "string" || typeof raw.tier !== "string") return null;
+  if (!raw || typeof raw.uid !== "string") return null;
+  const rawIsPro = typeof raw.isPro === "boolean" ? raw.isPro : undefined;
+  const rawPermanent = raw.permanent === true;
+  const rawPlan = typeof raw.plan === "string" ? raw.plan.trim().toLowerCase() : undefined;
+  const rawProvider = typeof raw.provider === "string" ? raw.provider.trim().toLowerCase() : undefined;
+  const rawSubscriptionStatus = typeof raw.subscriptionStatus === "string"
+    ? raw.subscriptionStatus.trim().toLowerCase()
+    : undefined;
+  const rawStatus = typeof raw.status === "string" && raw.status.trim()
+    ? raw.status.trim().toLowerCase()
+    : rawSubscriptionStatus ?? "none";
+
+  const rawSource = typeof raw.source === "string" && raw.source.trim()
+    ? raw.source.trim().toLowerCase()
+    : rawProvider === "paypal"
+      ? "paypal_server"
+      : rawProvider ?? "none";
+
   const rawAccessType = typeof raw.accessType === "string" ? raw.accessType : undefined;
   const accessType = rawAccessType === "lifetime" || rawAccessType === "temporary" || rawAccessType === "subscription"
     ? rawAccessType
-    : undefined;
+    : rawPermanent || rawPlan === "permanent" || rawPlan === "lifetime"
+      ? "lifetime"
+      : rawPlan === "temporary"
+        ? "temporary"
+        : undefined;
+
+  const isPermanent = rawPermanent || rawPlan === "permanent" || rawPlan === "lifetime";
+  const rawTier = typeof raw.tier === "string" && raw.tier.trim()
+    ? raw.tier.trim().toUpperCase()
+    : rawIsPro === true && rawStatus === "active"
+      ? "PRO"
+      : "FREE";
+  const effectiveTier = rawIsPro === false
+    ? "FREE"
+    : rawIsPro === true && isPermanent && rawStatus === "active"
+      ? "PRO"
+      : rawTier;
+
+  const isManualPermanent = rawSource === "manual" &&
+    rawIsPro === true &&
+    isPermanent &&
+    rawStatus === "active" &&
+    raw.serverVerified !== false;
+
   const rawExpires = raw.expiresAtEpochMs;
   const expiresAtEpochMs = typeof rawExpires === "number" && Number.isFinite(rawExpires) && rawExpires > 0
     ? rawExpires
     : null;
+  const paypalSubscriptionId = typeof raw.paypalSubscriptionId === "string" && raw.paypalSubscriptionId.trim()
+    ? raw.paypalSubscriptionId.trim()
+    : null;
+
   return {
     uid: raw.uid,
-    tier: raw.tier as EntitlementDocument["tier"],
-    status: (typeof raw.status === "string" ? raw.status : "none") as EntitlementDocument["status"],
+    tier: effectiveTier as EntitlementDocument["tier"],
+    status: rawStatus as EntitlementDocument["status"],
     accessType,
     productId: typeof raw.productId === "string" ? raw.productId : "",
     startedAtEpochMs: typeof raw.startedAtEpochMs === "number" ? raw.startedAtEpochMs : 0,
-    expiresAtEpochMs,
-    transactionId: typeof raw.transactionId === "string" ? raw.transactionId : "",
-    isAutoRenewing: raw.isAutoRenewing === true,
+    expiresAtEpochMs: isManualPermanent ? null : expiresAtEpochMs,
+    transactionId: typeof raw.transactionId === "string" ? raw.transactionId : (paypalSubscriptionId ?? ""),
+    isAutoRenewing: isManualPermanent ? false : raw.isAutoRenewing === true,
     verifiedAtEpochMs: typeof raw.verifiedAtEpochMs === "number" ? raw.verifiedAtEpochMs : 0,
-    source: (typeof raw.source === "string" ? raw.source : "none") as EntitlementDocument["source"],
+    source: rawSource as EntitlementDocument["source"],
     grantedBy: typeof raw.grantedBy === "string" ? raw.grantedBy : undefined,
-    serverVerified: raw.serverVerified === true,
+    serverVerified: typeof raw.serverVerified === "boolean" ? raw.serverVerified : isManualPermanent,
+    isPro: rawIsPro ?? (effectiveTier !== "FREE" && rawStatus === "active"),
+    permanent: isPermanent,
+    plan: rawPlan,
+    provider: rawProvider,
+    subscriptionStatus: (rawSubscriptionStatus ?? rawStatus) as EntitlementDocument["status"],
+    paypalSubscriptionId,
     lastEventTimeMs: typeof raw.lastEventTimeMs === "number" ? raw.lastEventTimeMs : undefined,
     lastEventId: typeof raw.lastEventId === "string" ? raw.lastEventId : undefined,
   };

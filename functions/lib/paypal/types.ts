@@ -60,7 +60,8 @@ export type EntitlementSource =
   | "paypal_server"
   | "founder_grant"
   | "admin"
-  | "admin_grant";
+  | "admin_grant"
+  | "manual";
 
 export type EntitlementAccessType = "subscription" | "temporary" | "lifetime";
 
@@ -78,6 +79,13 @@ export interface EntitlementDocument {
   source: EntitlementSource;
   grantedBy?: string;
   serverVerified: boolean;
+  /** Compatible fields matching manual/permanent Firestore user documents. */
+  isPro?: boolean;
+  permanent?: boolean;
+  plan?: string;
+  provider?: string;
+  subscriptionStatus?: EntitlementStatus;
+  paypalSubscriptionId?: string | null;
   /** Server-side metadata to prevent older delayed webhooks from overwriting newer state. */
   lastEventTimeMs?: number;
   lastEventId?: string;

@@ -77,7 +77,29 @@
         },
         "source": {
           "type": "string",
-          "enum": ["none", "play_billing_server", "paypal_server", "founder_grant", "stripe_server", "admin", "admin_grant"]
+          "enum": ["none", "play_billing_server", "paypal_server", "founder_grant", "stripe_server", "admin", "admin_grant", "manual"]
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["manual", "admin", "paypal", "play_billing", "stripe", "founder"]
+        },
+        "isPro": {
+          "type": "boolean"
+        },
+        "permanent": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["none", "active", "trialing", "grace", "canceled", "on_hold", "expired", "revoked"]
+        },
+        "paypalSubscriptionId": {
+          "type": "string",
+          "maxLength": 128
         },
         "grantedBy": {
           "type": "string",
@@ -87,7 +109,7 @@
           "type": "boolean"
         }
       },
-      "required": ["uid", "tier", "status", "verifiedAtEpochMs", "source", "serverVerified"]
+      "required": ["uid"]
     },
     "PurchaseTransactionRecord": {
       "title": "PurchaseTransactionRecord",
@@ -348,6 +370,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Root user document supporting manual/permanent Studio PRO grants (owner read-only; server/Admin Console write-only)."
+    },
     "/users/{userId}/private/profile": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile derived from Google Firebase Authentication."
