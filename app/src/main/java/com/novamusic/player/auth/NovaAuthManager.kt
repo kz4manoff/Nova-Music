@@ -83,6 +83,7 @@ class NovaAuthManager(
                 isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
                 userProfile = null,
                 entitlement = SubscriptionEntitlement.FREE,
+                verificationState = EntitlementVerificationState(),
                 syncState = CloudSyncState()
             )
             return@AuthStateListener
@@ -100,7 +101,8 @@ class NovaAuthManager(
             isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
             userProfile = profile,
             hasCustomPhoto = customAvatarFile(profile.uid)?.exists() == true,
-            entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement
+            entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement,
+            verificationState = if (accountChanged) EntitlementVerificationState() else _uiState.value.verificationState
         )
 
         scope.launch {
@@ -145,6 +147,12 @@ class NovaAuthManager(
                     SubscriptionEntitlement.FREE
                 }
                 _uiState.value = _uiState.value.copy(entitlement = safeEntitlement)
+            }
+        }
+
+        scope.launch {
+            entitlementRepository.verificationState.collect { verification ->
+                _uiState.value = _uiState.value.copy(verificationState = verification)
             }
         }
 
@@ -308,6 +316,7 @@ class NovaAuthManager(
             isLoading = false,
             userProfile = null,
             entitlement = SubscriptionEntitlement.FREE,
+            verificationState = EntitlementVerificationState(),
             syncState = CloudSyncState(),
             infoMessage = "Signed out securely."
         )

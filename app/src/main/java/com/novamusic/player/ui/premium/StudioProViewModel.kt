@@ -28,7 +28,18 @@ class StudioProViewModel(
 
     fun refreshProductsAndStatus() {
         premiumFeatureManager.refreshNow()
-        billingManager.startAndRefreshProducts()
+        if (!premiumFeatureManager.accessState.value.isProActive) {
+            billingManager.startAndRefreshProducts()
+        }
+        viewModelScope.launch {
+            if (authManager.currentUid != null) {
+                authManager.restorePurchases()
+            }
+        }
+    }
+
+    fun refreshMembership() {
+        premiumFeatureManager.refreshNow()
         viewModelScope.launch {
             if (authManager.currentUid != null) {
                 authManager.restorePurchases()
@@ -56,6 +67,16 @@ class StudioProViewModel(
             Uri.parse("https://play.google.com/store/account/subscriptions?package=${Uri.encode(context.packageName)}")
         }
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openManagePayPalSubscription(context: Context) {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://nova-website-1tg.pages.dev")
+        ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }

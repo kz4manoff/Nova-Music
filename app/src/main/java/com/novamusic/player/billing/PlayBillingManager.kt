@@ -304,11 +304,12 @@ class PlayBillingManager(
 
         val client = billingClient
         if (client == null || !client.isReady) {
-            // Still ask Firestore server (handles Founder PRO & previously verified purchases).
+            // Still ask Firestore server (handles Manual, Admin, PayPal, Founder PRO & verified Play purchases).
             scope.launch {
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = true,
-                    errorMessage = null
+                    errorMessage = null,
+                    statusMessage = null
                 )
                 val refresh = entitlementRepository.verifyEntitlementFromServer(
                     signedInUid = uid,
@@ -316,7 +317,8 @@ class PlayBillingManager(
                 )
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = false,
-                    statusMessage = refresh.message
+                    statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
+                    errorMessage = if (refresh.verifiedFromServer) null else refresh.message
                 )
             }
             return
@@ -325,13 +327,29 @@ class PlayBillingManager(
         scope.launch {
             _billingState.value = _billingState.value.copy(
                 isVerifyingPurchase = true,
-                errorMessage = null
+                errorMessage = null,
+                statusMessage = null
             )
             val subs = queryOwnedPurchases(client, BillingClient.ProductType.SUBS)
             val inApps = queryOwnedPurchases(client, BillingClient.ProductType.INAPP)
             val owned = subs + inApps
             if (owned.isNotEmpty()) {
-                verifyPurchasesWithBackend(owned)
+                val activeEnt = entitlementRepository.entitlement.value
+                val hasNonPlayPro = activeEnt.isActivePremium(uid, System.currentTimeMillis()) &&
+                    !activeEnt.isPlayBillingPro
+                if (hasNonPlayPro) {
+                    val refresh = entitlementRepository.verifyEntitlementFromServer(
+                        signedInUid = uid,
+                        triggerBackendRefresh = true
+                    )
+                    _billingState.value = _billingState.value.copy(
+                        isVerifyingPurchase = false,
+                        statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
+                        errorMessage = if (refresh.verifiedFromServer) null else refresh.message
+                    )
+                } else {
+                    verifyPurchasesWithBackend(owned)
+                }
             } else {
                 val refresh = entitlementRepository.verifyEntitlementFromServer(
                     signedInUid = uid,
@@ -339,7 +357,8 @@ class PlayBillingManager(
                 )
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = false,
-                    statusMessage = refresh.message
+                    statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
+                    errorMessage = if (refresh.verifiedFromServer) null else refresh.message
                 )
             }
         }
@@ -406,10 +425,18 @@ class PlayBillingManager(
             }
         }
 
+        val currentEntitlement = entitlementRepository.entitlement.value
+        val hasExistingValidPro = currentEntitlement.isActivePremium(uid, System.currentTimeMillis()) &&
+            !currentEntitlement.isPlayBillingPro
+
         _billingState.value = _billingState.value.copy(
             isVerifyingPurchase = false,
-            statusMessage = if (anyVerified) lastMessage else null,
-            errorMessage = if (anyVerified) null else lastMessage
+            statusMessage = when {
+                anyVerified -> lastMessage
+                hasExistingValidPro -> "Your ${currentEntitlement.sourceDisplayLabel} remains active."
+                else -> null
+            },
+            errorMessage = if (anyVerified || hasExistingValidPro) null else lastMessage
         )
     }
 

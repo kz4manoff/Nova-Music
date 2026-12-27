@@ -222,7 +222,10 @@ fun AccountScreen(
                         onManageSubscription = {
                             performHaptic()
                             if (uiState.isPremiumActive) {
-                                viewModel.openManageSubscriptions(context)
+                                val launchedExternal = viewModel.openManageSubscriptions(context)
+                                if (!launchedExternal) {
+                                    onOpenStudioPro()
+                                }
                             } else {
                                 onOpenStudioPro()
                             }
@@ -561,7 +564,7 @@ private fun SignedInAccountContent(
                         Text(
                             text = when (tier) {
                                 SubscriptionTier.FOUNDER_PRO -> "Permanent Founder PRO entitlement verified for your Firebase UID"
-                                SubscriptionTier.PRO -> "Verified for your Firebase UID across all devices"
+                                SubscriptionTier.PRO -> "${uiState.entitlement.sourceDisplayLabel} • Verified for your Firebase UID"
                                 SubscriptionTier.FREE -> "Entitlements are verified on the server by Google account UID"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -571,6 +574,12 @@ private fun SignedInAccountContent(
                 }
 
                 if (!isFounder) {
+                    val actionLabel = when {
+                        !isPremium -> "Upgrade to Studio PRO"
+                        uiState.entitlement.isPayPalPro -> "Manage Subscription on Website"
+                        uiState.entitlement.isPlayBillingPro && !uiState.entitlement.isPermanentPro -> "Manage Subscription on Google Play"
+                        else -> "View Studio PRO Membership"
+                    }
                     LiquidGlassButton(
                         onClick = onManageSubscription,
                         highlighted = !isPremium,
@@ -589,7 +598,7 @@ private fun SignedInAccountContent(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = if (isPremium) "Manage Subscription" else "Upgrade to Studio PRO",
+                                text = actionLabel,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (!isPremium) Color.White else MaterialTheme.colorScheme.onSurface
                             )

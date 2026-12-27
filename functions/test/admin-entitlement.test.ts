@@ -256,4 +256,59 @@ test("admin grants support Lifetime PRO, Temporary PRO, UID isolation, revoke, F
   assert.equal(paypalOverManual.httpStatus, 200);
   assert.equal(paypalOverManual.body.preserved, true);
   assert.equal(db.docs.get(entitlementPath(manualUid))?.isPro, true);
+
+  // 7. PayPal active subscription writes unified schema fields
+  const ppUid = "paypal_active_uid_001";
+  const ppActivated = await processVerifiedPayPalEvent({
+    env: ADMIN_ENV,
+    db,
+    nowEpochMs: t0 + 5_000,
+    event: {
+      id: "WH-EVT-PP-ACTIVE",
+      event_type: "BILLING.SUBSCRIPTION.ACTIVATED",
+      create_time: "2026-12-27T12:00:05Z",
+      resource: {
+        id: "I-SUB-ACTIVE-001",
+        custom_id: ppUid,
+        plan_id: "P-TEST-MONTHLY",
+        billing_info: {
+          next_billing_time: "2027-01-27T12:00:05Z",
+        },
+      },
+    },
+  });
+  assert.equal(ppActivated.httpStatus, 200);
+  const ppEnt = db.docs.get(entitlementPath(ppUid));
+  assert.equal(ppEnt?.tier, "PRO");
+  assert.equal(ppEnt?.status, "active");
+  assert.equal(ppEnt?.source, "paypal_server");
+  assert.equal(ppEnt?.isPro, true);
+  assert.equal(ppEnt?.permanent, false);
+  assert.equal(ppEnt?.provider, "paypal");
+  assert.equal(ppEnt?.subscriptionStatus, "active");
+  assert.equal(ppEnt?.paypalSubscriptionId, "I-SUB-ACTIVE-001");
+
+  // 8. Alias normalization handles Google Play & PayPal provider variants
+  const parsedPlayAlias = parseStoredEntitlement({
+    uid: "play_alias_uid",
+    tier: "PRO",
+    status: "active",
+    provider: "google_play",
+    serverVerified: true,
+    verifiedAtEpochMs: t0,
+    expiresAtEpochMs: t0 + 86_400_000,
+  });
+  assert.equal(parsedPlayAlias?.source, "play_billing_server");
+
+  const parsedPayPalAlias = parseStoredEntitlement({
+    uid: "paypal_alias_uid",
+    tier: "PRO",
+    status: "active",
+    provider: "paypal",
+    paypalSubscriptionId: "I-SUB-ALIAS",
+    serverVerified: true,
+    verifiedAtEpochMs: t0,
+    expiresAtEpochMs: t0 + 86_400_000,
+  });
+  assert.equal(parsedPayPalAlias?.source, "paypal_server");
 });

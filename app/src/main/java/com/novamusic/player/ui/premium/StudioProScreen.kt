@@ -108,6 +108,9 @@ fun StudioProScreen(
     val tier = accessState.tier
     val isFounder = tier == SubscriptionTier.FOUNDER_PRO
     val isPro = tier == SubscriptionTier.PRO
+    val isActiveMembership = isPro || isFounder
+    val isVerifying = authState.isRestoringPurchases || authState.verificationState.isVerifying
+    val verificationState = authState.verificationState
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val resolvedBottomPadding = maxOf(bottomContentPadding, navBarInsetBottom) + 32.dp
     val selectedPlan = billingState.plans.firstOrNull { it.productId == selectedProductId }
@@ -134,9 +137,18 @@ fun StudioProScreen(
             )
         }
 
-        // Inline feedback banner
-        val feedbackError = billingState.errorMessage ?: authState.errorMessage
-        val feedbackInfo = billingState.statusMessage ?: authState.infoMessage
+        // Inline feedback banner (verification errors shown with exact classification)
+        val verificationError = if (verificationState.isError && !isVerifying) {
+            verificationState.message
+        } else {
+            null
+        }
+        val feedbackError = verificationError ?: billingState.errorMessage ?: authState.errorMessage
+        val feedbackInfo = if (feedbackError.isNullOrBlank()) {
+            billingState.statusMessage ?: authState.infoMessage
+        } else {
+            null
+        }
         if (!feedbackError.isNullOrBlank() || !feedbackInfo.isNullOrBlank()) {
             item(key = "pro_feedback") {
                 AnimatedVisibility(
@@ -222,16 +234,35 @@ fun StudioProScreen(
                         )
                     }
 
-                    MembershipTierBadge(
-                        tier = tier,
-                        serverVerified = accessState.isServerVerified
-                    )
+                    if (isVerifying && !isActiveMembership) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = NovaRedGlow
+                            )
+                            Text(
+                                text = "Verifying Studio PRO membership…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        MembershipTierBadge(
+                            tier = tier,
+                            serverVerified = accessState.isServerVerified && !verificationState.isError
+                        )
+                    }
 
                     Text(
-                        text = when (tier) {
-                            SubscriptionTier.FOUNDER_PRO -> "Permanent Founder Access"
-                            SubscriptionTier.PRO -> "Studio PRO Is Active"
-                            SubscriptionTier.FREE -> "Unlock NOVA Studio PRO"
+                        text = when {
+                            isVerifying && !isActiveMembership -> "Checking Membership Status"
+                            tier == SubscriptionTier.FOUNDER_PRO -> "Permanent Founder Access"
+                            tier == SubscriptionTier.PRO -> "Studio PRO Is Active"
+                            else -> "Unlock NOVA Studio PRO"
                         },
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -239,10 +270,12 @@ fun StudioProScreen(
                     )
 
                     Text(
-                        text = if (highlightedFeature != null && !accessState.isProActive) {
-                            "${highlightedFeature.displayName} requires Studio PRO. Upgrade once on Google Play to unlock every Studio audio engine."
-                        } else {
-                            accessState.statusDescription
+                        text = when {
+                            isVerifying && !isActiveMembership ->
+                                "Confirming your Google Play, PayPal, or admin-granted Studio PRO access…"
+                            highlightedFeature != null && !accessState.isProActive ->
+                                "${highlightedFeature.displayName} requires Studio PRO. Upgrade once on Google Play or link an existing membership to unlock every Studio audio engine."
+                            else -> accessState.statusDescription
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -296,8 +329,190 @@ fun StudioProScreen(
             }
         }
 
-        // Subscription Plans (Live Google Play Billing Pricing — zero fabricated prices)
-        if (!isFounder) {
+        // Active Membership Details Card (replaces Google Play purchase UI for active PRO & Founder PRO)
+        if (isActiveMembership) {
+            item(key = "pro_active_membership") {
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    highlighted = true,
+                    accentTint = if (isFounder) FounderGoldPrimary else NovaRedPrimary,
+                    elevation = 10.dp,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Active Membership",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Access Source",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = accessState.sourceDisplayLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isFounder) FounderGoldGlow else NovaRedGlow
+                            )
+                        }
+                        if (accessState.isPermanentPro) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Duration",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Permanent • No expiry",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        } else if (accessState.expiresAtEpochMs != null) {
+                            val expiryText = remember(accessState.expiresAtEpochMs) {
+                                formatProDate(accessState.expiresAtEpochMs ?: 0L)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (accessState.isAutoRenewing) "Renews On" else "Valid Until",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = expiryText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        if (accessState.isPlayBillingPro && !accessState.isPermanentPro) {
+                            LiquidGlassButton(
+                                onClick = {
+                                    performHaptic()
+                                    viewModel.openManageSubscriptions(context, accessState.productId)
+                                },
+                                highlighted = true,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 13.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ManageAccounts,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Manage Subscription on Google Play",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        } else if (accessState.isPayPalPro) {
+                            LiquidGlassButton(
+                                onClick = {
+                                    performHaptic()
+                                    viewModel.openManagePayPalSubscription(context)
+                                },
+                                highlighted = true,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 13.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ManageAccounts,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Manage Subscription on NOVA Website",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        LiquidGlassButton(
+                            onClick = {
+                                performHaptic()
+                                viewModel.refreshMembership()
+                            },
+                            enabled = !isVerifying,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isVerifying) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = NovaRedGlow
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Restore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isVerifying) "Refreshing Membership…" else "Refresh Membership",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!isVerifying || !authState.isSignedIn) {
+            // Subscription Plans (only shown when user does NOT have active Studio PRO / Founder PRO)
             item(key = "pro_plans") {
                 Column(
                     modifier = Modifier
@@ -306,7 +521,7 @@ fun StudioProScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = if (isPro) "Your Subscription" else "Choose Your Plan",
+                        text = "Choose Your Plan",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -337,7 +552,7 @@ fun StudioProScreen(
                         PlanSelectionCard(
                             plan = plan,
                             selected = selectedProductId == plan.productId,
-                            isCurrentPlan = isPro && accessState.productId == plan.productId,
+                            isCurrentPlan = false,
                             onClick = {
                                 performHaptic()
                                 selectedProductId = plan.productId
@@ -345,108 +560,72 @@ fun StudioProScreen(
                         )
                     }
 
-                    if (!isPro) {
-                        val busy = billingState.isPurchaseInFlight || billingState.isVerifyingPurchase
-                        val canLaunchCheckout = authState.isSignedIn &&
-                            selectedPlan != null &&
-                            selectedPlan.isAvailableInPlayStore &&
-                            !busy
+                    val busy = billingState.isPurchaseInFlight || billingState.isVerifyingPurchase
+                    val canLaunchCheckout = authState.isSignedIn &&
+                        selectedPlan != null &&
+                        selectedPlan.isAvailableInPlayStore &&
+                        !busy
 
-                        LiquidGlassButton(
-                            onClick = {
-                                performHaptic()
-                                if (!authState.isSignedIn) {
-                                    onOpenAccount()
-                                } else if (activity != null && selectedPlan != null) {
-                                    viewModel.launchPurchase(activity, selectedPlan)
-                                }
-                            },
-                            enabled = !busy && (!authState.isSignedIn || (selectedPlan?.isAvailableInPlayStore == true)),
-                            highlighted = canLaunchCheckout || !authState.isSignedIn,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(vertical = 14.dp)
-                        ) {
-                            if (busy) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = if (billingState.isVerifyingPurchase) {
-                                            "Verifying with server…"
-                                        } else {
-                                            "Opening Google Play…"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = when {
-                                        !authState.isSignedIn -> "Sign in with Google to Upgrade"
-                                        canLaunchCheckout -> "Upgrade with Google Play • ${selectedPlan?.formattedPrice}"
-                                        else -> "Pricing Available Once Play Billing Is Live"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = if (canLaunchCheckout || !authState.isSignedIn) {
-                                        Color.White
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
+                    LiquidGlassButton(
+                        onClick = {
+                            performHaptic()
+                            if (!authState.isSignedIn) {
+                                onOpenAccount()
+                            } else if (activity != null && selectedPlan != null) {
+                                viewModel.launchPurchase(activity, selectedPlan)
                             }
-                        }
-
-                        if (!billingState.hasLivePlayProducts && !billingState.isLoadingProducts) {
-                            Text(
-                                text = "Prices are fetched directly from Google Play Console (`${StudioProProductIds.MONTHLY}`, `${StudioProProductIds.ANNUAL}`, `${StudioProProductIds.LIFETIME}`). No placeholder prices are charged.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    } else if (!accessState.isPermanentPro) {
-                        LiquidGlassButton(
-                            onClick = {
-                                performHaptic()
-                                viewModel.openManageSubscriptions(context, accessState.productId)
-                            },
-                            highlighted = true,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(vertical = 13.dp)
-                        ) {
+                        },
+                        enabled = !busy && (!authState.isSignedIn || (selectedPlan?.isAvailableInPlayStore == true)),
+                        highlighted = canLaunchCheckout || !authState.isSignedIn,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 14.dp)
+                    ) {
+                        if (busy) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ManageAccounts,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Manage Subscription on Google Play",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
                                     color = Color.White
                                 )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(14.dp)
+                                Text(
+                                    text = if (billingState.isVerifyingPurchase) {
+                                        "Verifying with server…"
+                                    } else {
+                                        "Opening Google Play…"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
                                 )
                             }
+                        } else {
+                            Text(
+                                text = when {
+                                    !authState.isSignedIn -> "Sign in with Google to Upgrade"
+                                    canLaunchCheckout -> "Upgrade with Google Play • ${selectedPlan?.formattedPrice}"
+                                    else -> "Pricing Available Once Play Billing Is Live"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (canLaunchCheckout || !authState.isSignedIn) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
                         }
+                    }
+
+                    if (!billingState.hasLivePlayProducts && !billingState.isLoadingProducts) {
+                        Text(
+                            text = "Prices are fetched directly from Google Play Console (`${StudioProProductIds.MONTHLY}`, `${StudioProProductIds.ANNUAL}`, `${StudioProProductIds.LIFETIME}`). No placeholder prices are charged.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     LiquidGlassButton(
@@ -454,7 +633,7 @@ fun StudioProScreen(
                             performHaptic()
                             viewModel.restorePurchases()
                         },
-                        enabled = !billingState.isVerifyingPurchase,
+                        enabled = !billingState.isVerifyingPurchase && !isVerifying,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 12.dp)

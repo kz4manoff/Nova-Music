@@ -132,8 +132,35 @@ data class PremiumAccessState(
             (accessType?.lowercase() == SubscriptionEntitlement.ACCESS_TYPE_LIFETIME || status.lowercase() == SubscriptionEntitlement.STATUS_ACTIVE) &&
             expiresAtEpochMs == null
 
+    val isPayPalPro: Boolean
+        get() = tier == SubscriptionTier.PRO &&
+            isServerVerified &&
+            source.lowercase() == SubscriptionEntitlement.SOURCE_PAYPAL_SERVER
+
+    val isPlayBillingPro: Boolean
+        get() = tier == SubscriptionTier.PRO &&
+            isServerVerified &&
+            source.lowercase() == SubscriptionEntitlement.SOURCE_PLAY_BILLING_SERVER
+
     val isPermanentPro: Boolean
         get() = isFounderPro || isLifetimeAdminPro || isPermanentManualPro
+
+    val sourceDisplayLabel: String
+        get() = when {
+            isFounderPro -> "Founder PRO (Permanent)"
+            isPermanentManualPro -> "Manual Grant (Permanent)"
+            isLifetimeAdminPro -> "Admin Grant (Lifetime)"
+            tier == SubscriptionTier.PRO && (source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN || source.lowercase() == SubscriptionEntitlement.SOURCE_ADMIN_GRANT) ->
+                "Admin Grant (Temporary)"
+            isPayPalPro -> "PayPal Subscription"
+            isPlayBillingPro -> if (accessType?.lowercase() == SubscriptionEntitlement.ACCESS_TYPE_LIFETIME) {
+                "Google Play (Lifetime)"
+            } else {
+                "Google Play Subscription"
+            }
+            tier == SubscriptionTier.PRO -> "Studio PRO"
+            else -> "Free Plan"
+        }
 
     val isExpired: Boolean
         get() = !isProActive && status.lowercase() == SubscriptionEntitlement.STATUS_EXPIRED
@@ -151,6 +178,8 @@ data class PremiumAccessState(
             SubscriptionTier.PRO -> when {
                 isPermanentManualPro -> "Permanent Studio PRO access unlocked"
                 isLifetimeAdminPro -> "Lifetime Studio PRO access unlocked"
+                isPayPalPro && status.lowercase() == SubscriptionEntitlement.STATUS_CANCELED -> "PayPal subscription active until period end"
+                isPayPalPro -> "Active via PayPal subscription"
                 status.lowercase() == SubscriptionEntitlement.STATUS_CANCELED -> "Active until period end"
                 status.lowercase() == SubscriptionEntitlement.STATUS_GRACE -> "Active (billing grace period)"
                 status.lowercase() == SubscriptionEntitlement.STATUS_TRIALING -> "Trial active"

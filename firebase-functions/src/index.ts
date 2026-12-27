@@ -7,13 +7,15 @@ import {
   LIFETIME_PRODUCT_ID,
   TransactionRecord,
   buildFounderEntitlement,
-  buildFreeEntitlement,
   entitlementDocPath,
   hashPurchaseToken,
   isAllowedProductId,
   isFounderProUid,
+  isProtectedFromPlayOverwrite,
   isValidUid,
+  normalizeStoredEntitlement,
   purchaseTokenIndexPath,
+  resolveEffectiveEntitlement,
   transactionDocPath,
 } from "./entitlement";
 import {
@@ -73,8 +75,10 @@ async function persistEntitlementAndTransaction(params: {
   isSubscription: boolean;
 }) {
   const entRef = db.doc(entitlementDocPath(params.uid));
+  const userRef = db.doc(`users/${params.uid}`);
   const txRef = db.doc(transactionDocPath(params.uid, params.entitlement.transactionId));
   const indexRef = db.doc(purchaseTokenIndexPath(params.purchaseTokenHash));
+  const nowEpochMs = Date.now();
 
   await db.runTransaction(async (tx) => {
     const existingIndex = await tx.get(indexRef);
@@ -89,6 +93,17 @@ async function persistEntitlementAndTransaction(params: {
       }
     }
 
+    const existingEntSnap = await tx.get(entRef);
+    const existingUserSnap = await tx.get(userRef);
+    const existingPriv = existingEntSnap.exists
+      ? normalizeStoredEntitlement(params.uid, existingEntSnap.data(), nowEpochMs)
+      : null;
+    const existingUser = existingUserSnap.exists
+      ? normalizeStoredEntitlement(params.uid, existingUserSnap.data(), nowEpochMs)
+      : null;
+    const preserveHigherGrant = isProtectedFromPlayOverwrite(existingPriv, params.uid, nowEpochMs) ||
+      isProtectedFromPlayOverwrite(existingUser, params.uid, nowEpochMs);
+
     const txRecord: TransactionRecord = {
       uid: params.uid,
       transactionId: params.entitlement.transactionId,
@@ -98,12 +113,14 @@ async function persistEntitlementAndTransaction(params: {
       isSubscription: params.isSubscription,
       status: params.entitlement.status,
       startedAtEpochMs: params.entitlement.startedAtEpochMs,
-      expiresAtEpochMs: params.entitlement.expiresAtEpochMs,
-      recordedAtEpochMs: Date.now(),
+      expiresAtEpochMs: params.entitlement.expiresAtEpochMs ?? 0,
+      recordedAtEpochMs: nowEpochMs,
       source: params.entitlement.source,
     };
 
-    tx.set(entRef, params.entitlement, { merge: false });
+    if (!preserveHigherGrant) {
+      tx.set(entRef, params.entitlement, { merge: false });
+    }
     tx.set(txRef, txRecord, { merge: false });
     tx.set(
       indexRef,
@@ -111,7 +128,7 @@ async function persistEntitlementAndTransaction(params: {
         uid: params.uid,
         productId: params.entitlement.productId,
         isSubscription: params.isSubscription,
-        updatedAtEpochMs: Date.now(),
+        updatedAtEpochMs: nowEpochMs,
       },
       { merge: true },
     );
@@ -147,13 +164,19 @@ export const verifyPlayPurchase = onRequest(
         return;
       }
 
-      if (action === "sync_entitlement" || action === "restore_purchases") {
-        const snap = await db.doc(entitlementDocPath(uid)).get();
-        if (!snap.exists) {
-          res.status(200).json({ entitlement: buildFreeEntitlement(uid, nowEpochMs) });
-          return;
-        }
-        res.status(200).json({ entitlement: snap.data() });
+      if (action === "sync_entitlement" || action === "restore_purchases" || action === "restore") {
+        const [privateSnap, userSnap] = await Promise.all([
+          db.doc(entitlementDocPath(uid)).get(),
+          db.doc(`users/${uid}`).get(),
+        ]);
+        const privDoc = privateSnap.exists
+          ? normalizeStoredEntitlement(uid, privateSnap.data(), nowEpochMs)
+          : null;
+        const userDoc = userSnap.exists
+          ? normalizeStoredEntitlement(uid, userSnap.data(), nowEpochMs)
+          : null;
+        const effective = resolveEffectiveEntitlement(uid, privDoc, userDoc, nowEpochMs);
+        res.status(200).json({ entitlement: effective });
         return;
       }
 

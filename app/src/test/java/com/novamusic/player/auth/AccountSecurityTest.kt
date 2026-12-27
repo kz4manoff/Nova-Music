@@ -438,6 +438,157 @@ class AccountSecurityTest {
     }
 
     @Test
+    fun entitlementErrorMapperAndServerFailurePreserveValidProOnlyOnTransientErrors() {
+        val uid = "4XapogvLpaghQ8DZLEPZkRRHf6E2"
+        val manualPro = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "isPro" to true,
+                "permanent" to true,
+                "plan" to "permanent",
+                "provider" to "manual",
+                "subscriptionStatus" to "active",
+                "expiresAtEpochMs" to null,
+                "paypalSubscriptionId" to null
+            ),
+            nowEpochMs = nowMs
+        )
+        assertTrue(manualPro.isPermanentManualGrant)
+        assertFalse(manualPro.isPayPalPro)
+        assertFalse(manualPro.isPlayBillingPro)
+        assertEquals("Manual Grant (Permanent)", manualPro.sourceDisplayLabel)
+
+        // Scenario 2 & 3 source flags
+        val paypalPro = EntitlementVerifier.fromServerMap(
+            expectedUid = "pp_uid_1",
+            fields = mapOf(
+                "uid" to "pp_uid_1",
+                "tier" to "PRO",
+                "status" to "active",
+                "provider" to "paypal",
+                "paypalSubscriptionId" to "I-SUB-123",
+                "verifiedAtEpochMs" to nowMs - 500L,
+                "expiresAtEpochMs" to oneMonthLaterMs,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        assertTrue(paypalPro.isPayPalPro)
+        assertFalse(paypalPro.isPlayBillingPro)
+        assertEquals("PayPal Subscription", paypalPro.sourceDisplayLabel)
+
+        val playPro = EntitlementVerifier.fromServerMap(
+            expectedUid = "play_uid_1",
+            fields = mapOf(
+                "uid" to "play_uid_1",
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "play_billing_server",
+                "productId" to "nova_studio_pro_annual",
+                "verifiedAtEpochMs" to nowMs - 500L,
+                "expiresAtEpochMs" to oneMonthLaterMs,
+                "serverVerified" to true
+            ),
+            nowEpochMs = nowMs
+        )
+        assertTrue(playPro.isPlayBillingPro)
+        assertFalse(playPro.isPayPalPro)
+        assertEquals("Google Play Subscription", playPro.sourceDisplayLabel)
+
+        // Scenario 6: Offline / server error while previously verified PRO preserves PRO for same UID
+        val (offlineEnt, offlineState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = uid,
+            previousEntitlement = manualPro,
+            errorCode = "UNAVAILABLE",
+            errorMessage = "Service unavailable",
+            nowEpochMs = nowMs
+        )
+        assertTrue(offlineEnt.isActivePremium(uid, nowMs))
+        assertEquals(EntitlementVerificationStatus.ERROR_OFFLINE, offlineState.status)
+        assertTrue(offlineState.preservingPreviousPro)
+        assertFalse(offlineState.isVerifiedFree)
+
+        val (serverEnt, serverState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = uid,
+            previousEntitlement = manualPro,
+            errorCode = "INTERNAL",
+            errorMessage = "500 internal error",
+            nowEpochMs = nowMs
+        )
+        assertTrue(serverEnt.isActivePremium(uid, nowMs))
+        assertEquals(EntitlementVerificationStatus.ERROR_SERVER, serverState.status)
+        assertTrue(serverState.preservingPreviousPro)
+
+        // Permission denied MUST NOT be masked as offline and MUST fail closed
+        val (deniedEnt, deniedState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = uid,
+            previousEntitlement = manualPro,
+            errorCode = "PERMISSION_DENIED",
+            errorMessage = "Missing or insufficient permissions.",
+            nowEpochMs = nowMs
+        )
+        assertFalse(deniedEnt.isActivePremium(uid, nowMs))
+        assertEquals(EntitlementVerificationStatus.ERROR_PERMISSION_DENIED, deniedState.status)
+        assertFalse(deniedState.preservingPreviousPro)
+        assertEquals(EntitlementErrorMapper.PERMISSION_DENIED_MESSAGE, deniedState.message)
+
+        // Unauthenticated MUST fail closed
+        val (unauthEnt, unauthState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = uid,
+            previousEntitlement = manualPro,
+            errorCode = "UNAUTHENTICATED",
+            errorMessage = "Request had invalid authentication credentials",
+            nowEpochMs = nowMs
+        )
+        assertFalse(unauthEnt.isActivePremium(uid, nowMs))
+        assertEquals(EntitlementVerificationStatus.ERROR_UNAUTHENTICATED, unauthState.status)
+        assertFalse(unauthState.preservingPreviousPro)
+
+        // Mismatched UID must NEVER preserve another account's PRO on network error
+        val (mismatchEnt, mismatchState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = "different_uid_999",
+            previousEntitlement = manualPro,
+            errorCode = "NETWORK",
+            errorMessage = "Unable to resolve host",
+            nowEpochMs = nowMs
+        )
+        assertFalse(mismatchEnt.isActivePremium("different_uid_999", nowMs))
+        assertFalse(mismatchState.preservingPreviousPro)
+        assertFalse(mismatchState.isVerifiedFree)
+
+        // Expired temporary PRO must NOT be preserved during offline error
+        val expiredPlay = playPro.copy(expiresAtEpochMs = yesterdayMs)
+        val (expiredEnt, expiredState) = EntitlementVerifier.resolveServerFetchFailure(
+            signedInUid = "play_uid_1",
+            previousEntitlement = expiredPlay,
+            errorCode = "NETWORK",
+            errorMessage = "network offline",
+            nowEpochMs = nowMs
+        )
+        assertFalse(expiredEnt.isActivePremium("play_uid_1", nowMs))
+        assertFalse(expiredState.preservingPreviousPro)
+
+        // Scenario 7: Genuinely free account parses cleanly to FREE
+        val freeAccount = EntitlementVerifier.fromServerMap(
+            expectedUid = "free_uid_1",
+            fields = mapOf(
+                "uid" to "free_uid_1",
+                "isPro" to false,
+                "permanent" to false,
+                "plan" to "free",
+                "subscriptionStatus" to "none",
+                "serverVerified" to true,
+                "verifiedAtEpochMs" to nowMs
+            ),
+            nowEpochMs = nowMs
+        )
+        assertFalse(freeAccount.isActivePremium("free_uid_1", nowMs))
+        assertEquals(SubscriptionTier.FREE, freeAccount.tier)
+        assertEquals("Free Plan", freeAccount.sourceDisplayLabel)
+    }
+
+    @Test
     fun authErrorMapperReturnsSafeUserFriendlyMessages() {
         assertEquals(
             AuthErrorMapper.CANCELLED_MESSAGE,

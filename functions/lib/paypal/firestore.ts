@@ -610,11 +610,16 @@ export function parseStoredEntitlement(raw: Record<string, unknown> | null): Ent
     ? raw.status.trim().toLowerCase()
     : rawSubscriptionStatus ?? "none";
 
-  const rawSource = typeof raw.source === "string" && raw.source.trim()
-    ? raw.source.trim().toLowerCase()
-    : rawProvider === "paypal"
-      ? "paypal_server"
-      : rawProvider ?? "none";
+  const candidateSource = (typeof raw.source === "string" && raw.source.trim() ? raw.source : rawProvider ?? "")
+    .trim()
+    .toLowerCase();
+  const rawSource = candidateSource === "paypal" || candidateSource === "paypal_server"
+    ? "paypal_server"
+    : candidateSource === "play" || candidateSource === "play_billing" || candidateSource === "google_play" || candidateSource === "play_billing_server"
+      ? "play_billing_server"
+      : candidateSource === "founder" || candidateSource === "founder_grant"
+        ? "founder_grant"
+        : candidateSource || "none";
 
   const rawAccessType = typeof raw.accessType === "string" ? raw.accessType : undefined;
   const accessType = rawAccessType === "lifetime" || rawAccessType === "temporary" || rawAccessType === "subscription"

@@ -152,7 +152,22 @@ class AccountViewModel(
         authManager.clearMessages()
     }
 
-    fun openManageSubscriptions(context: Context) {
+    fun openManageSubscriptions(context: Context): Boolean {
+        val entitlement = uiState.value.entitlement
+        if (entitlement.isPayPalPro) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://nova-website-1tg.pages.dev")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return true
+        }
+        if (!entitlement.isPlayBillingPro || entitlement.isPermanentPro) {
+            return false
+        }
         val packageName = context.packageName.removeSuffix(".debug")
         val playIntent = Intent(
             Intent.ACTION_VIEW,
@@ -170,5 +185,6 @@ class AccountViewModel(
                 )
             }
         }
+        return true
     }
 }
