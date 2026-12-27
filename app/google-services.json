@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "307641096386",
+    "project_id": "nova-broadcast",
+    "storage_bucket": "nova-broadcast.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:307641096386:android:9a27b1557654f12724035b",
+        "android_client_info": {
+          "package_name": "com.novamusic.player"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "307641096386-6uf0025l8ke3d2g6rutr2s2hpqdcau4m.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.novamusic.player",
+            "certificate_hash": "b1b2d63b4105d975186cdc2c8e2fdc104aa296cf"
+          }
+        },
+        {
+          "client_id": "307641096386-094i0l5l9mee8mst73v4n8n5h60moo27.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDTQppXGBs5jYmM5e6sdpzVS4jU0VubzAM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "307641096386-094i0l5l9mee8mst73v4n8n5h60moo27.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
