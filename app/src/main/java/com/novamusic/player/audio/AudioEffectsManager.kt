@@ -102,9 +102,26 @@ class AudioEffectsManager(
         return true
     }
 
+    fun selectReverbMode(mode: ReverbMode): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        // Mutually exclusive switch: keeps each mode's saved slider tuning while enabling only this mode.
+        updateReverb(_state.value.reverb.copy(mode = mode, enabled = true))
+        return true
+    }
+
     fun selectReverbPreset(preset: ReverbPreset): Boolean {
         if (!_state.value.isPremiumUnlocked) return false
-        updateReverb(ReverbConfig.fromPreset(preset, enabled = true))
+        updateReverb(
+            _state.value.reverb.copy(
+                enabled = true,
+                mode = ReverbMode.NORMAL_REVERB,
+                preset = preset,
+                intensity = preset.defaultIntensity,
+                roomSize = preset.defaultRoomSize,
+                decayTimeSec = preset.defaultDecaySec,
+                wetDryMix = preset.defaultWetMix
+            )
+        )
         return true
     }
 
@@ -129,6 +146,62 @@ class AudioEffectsManager(
     fun setReverbWetDryMix(wetDryMix: Float): Boolean {
         if (!_state.value.isPremiumUnlocked) return false
         updateReverb(_state.value.reverb.copy(wetDryMix = wetDryMix))
+        return true
+    }
+
+    // Slowed + Reverb
+    fun setSlowedSpeed(speed: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(slowedSpeed = speed))
+        return true
+    }
+
+    fun setSlowedPitchMode(mode: SlowedPitchMode): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(slowedPitchMode = mode))
+        return true
+    }
+
+    fun setSlowedReverbIntensity(intensity: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(slowedReverbIntensity = intensity))
+        return true
+    }
+
+    fun setSlowedDecayTime(decaySec: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(slowedDecaySec = decaySec))
+        return true
+    }
+
+    fun setSlowedWetDryMix(wetDryMix: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(slowedWetDryMix = wetDryMix))
+        return true
+    }
+
+    // Stadium Reverb
+    fun setStadiumRoomSize(roomSize: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(stadiumRoomSize = roomSize))
+        return true
+    }
+
+    fun setStadiumDecayTime(decaySec: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(stadiumDecaySec = decaySec))
+        return true
+    }
+
+    fun setStadiumWetDryMix(wetDryMix: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(stadiumWetDryMix = wetDryMix))
+        return true
+    }
+
+    fun setStadiumIntensity(intensity: Float): Boolean {
+        if (!_state.value.isPremiumUnlocked) return false
+        updateReverb(_state.value.reverb.copy(stadiumIntensity = intensity))
         return true
     }
 

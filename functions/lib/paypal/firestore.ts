@@ -573,6 +573,10 @@ export async function createFirestoreClient(
 
 // --- Canonical Firestore Document Paths ---
 
+export function userDocPath(uid: string): string {
+  return `users/${uid}`;
+}
+
 export function entitlementPath(uid: string): string {
   return `users/${uid}/private/entitlement`;
 }

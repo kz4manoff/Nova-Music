@@ -6,7 +6,9 @@ import com.novamusic.player.audio.AudioEffectsManager
 import com.novamusic.player.audio.AudioEffectsState
 import com.novamusic.player.audio.AudioLevelsSnapshot
 import com.novamusic.player.audio.AudioPlayerManager
+import com.novamusic.player.audio.ReverbMode
 import com.novamusic.player.audio.ReverbPreset
+import com.novamusic.player.audio.SlowedPitchMode
 import com.novamusic.player.audio.SpatialPreset
 import com.novamusic.player.audio.TrackFadeConfig
 import com.novamusic.player.audio.TrackTransitionEngine
@@ -44,13 +46,23 @@ class AudioEffectsViewModel(
 
     fun readLiveLevels(): AudioLevelsSnapshot = audioEffectsManager.readLiveLevels()
 
-    // Reverb Pro
+    // Reverb Pro (mutually exclusive Normal / Slowed + Reverb / Stadium modes)
     fun setReverbEnabled(enabled: Boolean): Boolean = audioEffectsManager.setReverbEnabled(enabled)
+    fun selectReverbMode(mode: ReverbMode): Boolean = audioEffectsManager.selectReverbMode(mode)
     fun selectReverbPreset(preset: ReverbPreset): Boolean = audioEffectsManager.selectReverbPreset(preset)
     fun setReverbIntensity(intensity: Float): Boolean = audioEffectsManager.setReverbIntensity(intensity)
     fun setReverbRoomSize(roomSize: Float): Boolean = audioEffectsManager.setReverbRoomSize(roomSize)
     fun setReverbDecayTime(decayTimeSec: Float): Boolean = audioEffectsManager.setReverbDecayTime(decayTimeSec)
     fun setReverbWetDryMix(wetDryMix: Float): Boolean = audioEffectsManager.setReverbWetDryMix(wetDryMix)
+    fun setSlowedSpeed(speed: Float): Boolean = audioEffectsManager.setSlowedSpeed(speed)
+    fun setSlowedPitchMode(mode: SlowedPitchMode): Boolean = audioEffectsManager.setSlowedPitchMode(mode)
+    fun setSlowedReverbIntensity(intensity: Float): Boolean = audioEffectsManager.setSlowedReverbIntensity(intensity)
+    fun setSlowedDecayTime(decaySec: Float): Boolean = audioEffectsManager.setSlowedDecayTime(decaySec)
+    fun setSlowedWetDryMix(wetDryMix: Float): Boolean = audioEffectsManager.setSlowedWetDryMix(wetDryMix)
+    fun setStadiumRoomSize(roomSize: Float): Boolean = audioEffectsManager.setStadiumRoomSize(roomSize)
+    fun setStadiumDecayTime(decaySec: Float): Boolean = audioEffectsManager.setStadiumDecayTime(decaySec)
+    fun setStadiumWetDryMix(wetDryMix: Float): Boolean = audioEffectsManager.setStadiumWetDryMix(wetDryMix)
+    fun setStadiumIntensity(intensity: Float): Boolean = audioEffectsManager.setStadiumIntensity(intensity)
 
     // Spatial Audio Pro
     fun setSpatialEnabled(enabled: Boolean): Boolean = audioEffectsManager.setSpatialEnabled(enabled)

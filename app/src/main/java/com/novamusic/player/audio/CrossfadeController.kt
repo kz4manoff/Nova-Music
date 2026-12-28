@@ -43,6 +43,7 @@ data class CrossfadeSession(
     val startRealtimeMs: Long = 0L,
     val pauseStartedRealtimeMs: Long = 0L,
     val pausedAccumulatedMs: Long = 0L,
+    val bufferStallStartedRealtimeMs: Long = 0L,
     val lastElapsedMs: Long = 0L,
     val lastProgress: Float = 0f
 ) {
@@ -64,6 +65,7 @@ data class CrossfadeTickResult(
     val gains: CrossfadeGains,
     val shouldComplete: Boolean,
     val isWaitingForBuffer: Boolean,
+    val bufferStallElapsedMs: Long = 0L,
     val state: CrossfadeState
 )
 
@@ -237,6 +239,7 @@ class CrossfadeController {
             startRealtimeMs = nowRealtimeMs,
             pauseStartedRealtimeMs = 0L,
             pausedAccumulatedMs = 0L,
+            bufferStallStartedRealtimeMs = 0L,
             lastElapsedMs = 0L,
             pauseReason = CrossfadeSession.PauseReason.NONE,
             lastProgress = 0f
@@ -298,6 +301,7 @@ class CrossfadeController {
                 val pauseAt = if (current.pauseStartedRealtimeMs > 0L) current.pauseStartedRealtimeMs else nowRealtimeMs
                 session = current.copy(
                     pauseStartedRealtimeMs = pauseAt,
+                    bufferStallStartedRealtimeMs = 0L,
                     pauseReason = CrossfadeSession.PauseReason.USER_PAUSED
                 )
                 state = CrossfadeState.PAUSED
@@ -308,25 +312,39 @@ class CrossfadeController {
                 gains = TrackTransitionEngine.computeEqualPowerGains(held.lastProgress, masterVolume),
                 shouldComplete = false,
                 isWaitingForBuffer = false,
+                bufferStallElapsedMs = 0L,
                 state = state
             )
         }
 
         if (incomingIsBuffering) {
-            if (state != CrossfadeState.PAUSED || current.pauseReason != CrossfadeSession.PauseReason.BUFFERING_STALL) {
+            val stallStart = if (current.pauseReason == CrossfadeSession.PauseReason.BUFFERING_STALL &&
+                current.bufferStallStartedRealtimeMs > 0L
+            ) {
+                current.bufferStallStartedRealtimeMs
+            } else {
+                nowRealtimeMs
+            }
+            if (state != CrossfadeState.PAUSED ||
+                current.pauseReason != CrossfadeSession.PauseReason.BUFFERING_STALL ||
+                current.bufferStallStartedRealtimeMs != stallStart
+            ) {
                 val pauseAt = if (current.pauseStartedRealtimeMs > 0L) current.pauseStartedRealtimeMs else nowRealtimeMs
                 session = current.copy(
                     pauseStartedRealtimeMs = pauseAt,
+                    bufferStallStartedRealtimeMs = stallStart,
                     pauseReason = CrossfadeSession.PauseReason.BUFFERING_STALL
                 )
                 state = CrossfadeState.PAUSED
             }
             val held = session ?: current
+            val stallElapsed = (nowRealtimeMs - stallStart).coerceAtLeast(0L)
             return CrossfadeTickResult(
                 progress = held.lastProgress,
                 gains = TrackTransitionEngine.computeEqualPowerGains(held.lastProgress, masterVolume),
                 shouldComplete = false,
                 isWaitingForBuffer = true,
+                bufferStallElapsedMs = stallElapsed,
                 state = state
             )
         }
@@ -341,6 +359,7 @@ class CrossfadeController {
             val nextSession = current.copy(
                 pauseStartedRealtimeMs = 0L,
                 pausedAccumulatedMs = anchoredPausedMs,
+                bufferStallStartedRealtimeMs = 0L,
                 pauseReason = CrossfadeSession.PauseReason.NONE
             )
             session = nextSession
@@ -377,11 +396,15 @@ class CrossfadeController {
         if (state == CrossfadeState.CROSSFADING) {
             session = current.copy(
                 pauseStartedRealtimeMs = nowRealtimeMs,
+                bufferStallStartedRealtimeMs = 0L,
                 pauseReason = CrossfadeSession.PauseReason.USER_PAUSED
             )
             state = CrossfadeState.PAUSED
         } else if (state == CrossfadeState.PAUSED && current.pauseReason != CrossfadeSession.PauseReason.USER_PAUSED) {
-            session = current.copy(pauseReason = CrossfadeSession.PauseReason.USER_PAUSED)
+            session = current.copy(
+                bufferStallStartedRealtimeMs = 0L,
+                pauseReason = CrossfadeSession.PauseReason.USER_PAUSED
+            )
         }
     }
 
@@ -396,6 +419,7 @@ class CrossfadeController {
         val resumed = current.copy(
             pauseStartedRealtimeMs = 0L,
             pausedAccumulatedMs = anchoredPausedMs,
+            bufferStallStartedRealtimeMs = 0L,
             pauseReason = CrossfadeSession.PauseReason.NONE
         )
         session = resumed

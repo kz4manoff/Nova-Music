@@ -668,4 +668,34 @@ class AccountSecurityTest {
             ProfileValidation.isSafePhotoUrl("https://example.com/" + "a".repeat(ProfileValidation.MAX_PHOTO_URL_LENGTH))
         )
     }
+
+    @Test
+    fun entitlementVerificationStatusDistinguishesLoadingFreeAndTransientErrors() {
+        val defaultUi = AuthUiState()
+        assertEquals(EntitlementVerificationStatus.IDLE, defaultUi.verificationStatus)
+        assertEquals("", defaultUi.verificationMessage)
+
+        val offlineUi = AuthUiState(
+            verificationStatus = EntitlementVerificationStatus.ERROR_OFFLINE,
+            verificationMessage = "Offline"
+        )
+        assertNotEquals(EntitlementVerificationStatus.VERIFIED_FREE, offlineUi.verificationStatus)
+        assertNotEquals(EntitlementVerificationStatus.VERIFIED_PRO, offlineUi.verificationStatus)
+        assertEquals(EntitlementVerificationStatus.ERROR_OFFLINE, offlineUi.verificationStatus)
+
+        val permissionUi = AuthUiState(
+            verificationStatus = EntitlementVerificationStatus.ERROR_PERMISSION,
+            verificationMessage = "Permission denied"
+        )
+        assertNotEquals(EntitlementVerificationStatus.VERIFIED_FREE, permissionUi.verificationStatus)
+        assertEquals(EntitlementVerificationStatus.ERROR_PERMISSION, permissionUi.verificationStatus)
+
+        val serverErrorUi = AuthUiState(
+            verificationStatus = EntitlementVerificationStatus.ERROR_SERVER,
+            verificationMessage = "Server unavailable"
+        )
+        assertNotEquals(EntitlementVerificationStatus.VERIFIED_FREE, serverErrorUi.verificationStatus)
+        assertEquals(EntitlementVerificationStatus.ERROR_SERVER, serverErrorUi.verificationStatus)
+    }
 }
+

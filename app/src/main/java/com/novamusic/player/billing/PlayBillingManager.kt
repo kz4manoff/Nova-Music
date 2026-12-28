@@ -304,12 +304,11 @@ class PlayBillingManager(
 
         val client = billingClient
         if (client == null || !client.isReady) {
-            // Still ask Firestore server (handles Manual, Admin, PayPal, Founder PRO & verified Play purchases).
+            // Still ask Firestore server (handles Founder PRO & previously verified purchases).
             scope.launch {
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = true,
-                    errorMessage = null,
-                    statusMessage = null
+                    errorMessage = null
                 )
                 val refresh = entitlementRepository.verifyEntitlementFromServer(
                     signedInUid = uid,
@@ -317,8 +316,7 @@ class PlayBillingManager(
                 )
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = false,
-                    statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
-                    errorMessage = if (refresh.verifiedFromServer) null else refresh.message
+                    statusMessage = refresh.message
                 )
             }
             return
@@ -327,29 +325,13 @@ class PlayBillingManager(
         scope.launch {
             _billingState.value = _billingState.value.copy(
                 isVerifyingPurchase = true,
-                errorMessage = null,
-                statusMessage = null
+                errorMessage = null
             )
             val subs = queryOwnedPurchases(client, BillingClient.ProductType.SUBS)
             val inApps = queryOwnedPurchases(client, BillingClient.ProductType.INAPP)
             val owned = subs + inApps
             if (owned.isNotEmpty()) {
-                val activeEnt = entitlementRepository.entitlement.value
-                val hasNonPlayPro = activeEnt.isActivePremium(uid, System.currentTimeMillis()) &&
-                    !activeEnt.isPlayBillingPro
-                if (hasNonPlayPro) {
-                    val refresh = entitlementRepository.verifyEntitlementFromServer(
-                        signedInUid = uid,
-                        triggerBackendRefresh = true
-                    )
-                    _billingState.value = _billingState.value.copy(
-                        isVerifyingPurchase = false,
-                        statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
-                        errorMessage = if (refresh.verifiedFromServer) null else refresh.message
-                    )
-                } else {
-                    verifyPurchasesWithBackend(owned)
-                }
+                verifyPurchasesWithBackend(owned)
             } else {
                 val refresh = entitlementRepository.verifyEntitlementFromServer(
                     signedInUid = uid,
@@ -357,8 +339,7 @@ class PlayBillingManager(
                 )
                 _billingState.value = _billingState.value.copy(
                     isVerifyingPurchase = false,
-                    statusMessage = if (refresh.verifiedFromServer) refresh.message else null,
-                    errorMessage = if (refresh.verifiedFromServer) null else refresh.message
+                    statusMessage = refresh.message
                 )
             }
         }
@@ -425,18 +406,21 @@ class PlayBillingManager(
             }
         }
 
-        val currentEntitlement = entitlementRepository.entitlement.value
-        val hasExistingValidPro = currentEntitlement.isActivePremium(uid, System.currentTimeMillis()) &&
-            !currentEntitlement.isPlayBillingPro
+        if (!anyVerified) {
+            val serverRefresh = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = uid,
+                triggerBackendRefresh = false
+            )
+            if (serverRefresh.entitlement.isActivePremium(uid, System.currentTimeMillis())) {
+                anyVerified = true
+                lastMessage = serverRefresh.message
+            }
+        }
 
         _billingState.value = _billingState.value.copy(
             isVerifyingPurchase = false,
-            statusMessage = when {
-                anyVerified -> lastMessage
-                hasExistingValidPro -> "Your ${currentEntitlement.sourceDisplayLabel} remains active."
-                else -> null
-            },
-            errorMessage = if (anyVerified || hasExistingValidPro) null else lastMessage
+            statusMessage = if (anyVerified) lastMessage else null,
+            errorMessage = if (anyVerified) null else lastMessage
         )
     }
 

@@ -419,4 +419,117 @@ class CrossfadeControllerTest {
         assertNotNull(forced)
         assertTrue(forced!! > gen)
     }
+
+    @Test
+    fun bufferStallElapsedTracksContinuousStallAndResetsOnRecoveryAndUserPause() {
+        val controller = CrossfadeController()
+        val gen = controller.requestPrepare("a", "remote_b", 1, isRemoteIncoming = true)!!
+        assertTrue(controller.markPrepared(gen, 180_000L))
+        assertNotNull(controller.startCrossfade(gen, 5_000L, isManualTrigger = false, nowRealtimeMs = 10_000L))
+
+        val s0 = controller.tick(gen, 11_000L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(s0.isWaitingForBuffer)
+        assertEquals(0L, s0.bufferStallElapsedMs)
+
+        val s1 = controller.tick(gen, 14_500L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(s1.isWaitingForBuffer)
+        assertEquals(3_500L, s1.bufferStallElapsedMs)
+
+        val s2 = controller.tick(gen, 19_200L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(s2.isWaitingForBuffer)
+        assertEquals(8_200L, s2.bufferStallElapsedMs)
+
+        // Recovery clears continuous stall counter back to zero.
+        val recovered = controller.tick(gen, 19_500L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertFalse(recovered.isWaitingForBuffer)
+        assertEquals(0L, recovered.bufferStallElapsedMs)
+
+        // New stall followed by explicit user pause clears stall counter too.
+        val newStall = controller.tick(gen, 20_000L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertTrue(newStall.isWaitingForBuffer)
+        val newStall2 = controller.tick(gen, 22_000L, outgoingIsPlaying = true, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(2_000L, newStall2.bufferStallElapsedMs)
+
+        controller.pause(22_100L)
+        val pausedTick = controller.tick(gen, 25_000L, outgoingIsPlaying = false, incomingIsBuffering = true, outgoingEnded = false, masterVolume = 1f)!!
+        assertFalse(pausedTick.isWaitingForBuffer)
+        assertEquals(0L, pausedTick.bufferStallElapsedMs)
+
+        val resumed = controller.resume(25_500L)!!
+        assertEquals(0L, resumed.bufferStallStartedRealtimeMs)
+    }
+
+    @Test
+    fun equalPowerGainCurvePreservesConstantPowerAndClampsMasterVolume() {
+        val master = 0.84f
+        val samples = listOf(0f, 0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 1f)
+        for (p in samples) {
+            val g = TrackTransitionEngine.computeEqualPowerGains(p, master)
+            val powerSum = g.outgoing * g.outgoing + g.incoming * g.incoming
+            assertEquals(master * master, powerSum, 1e-3f)
+            assertTrue(g.outgoing in 0f..master)
+            assertTrue(g.incoming in 0f..master)
+        }
+        val start = TrackTransitionEngine.computeEqualPowerGains(0f, master)
+        assertEquals(master, start.outgoing, 1e-4f)
+        assertEquals(0f, start.incoming, 1e-4f)
+
+        val end = TrackTransitionEngine.computeEqualPowerGains(1f, master)
+        assertEquals(0f, end.outgoing, 1e-4f)
+        assertEquals(master, end.incoming, 1e-4f)
+    }
+
+    @Test
+    fun rapidPrepareCancelCyclesLeaveNoStaleGenerationActive() {
+        val controller = CrossfadeController()
+        val staleGens = mutableListOf<Long>()
+        for (i in 1..6) {
+            val g = controller.requestPrepare("track_$i", "track_${i + 1}", i, isRemoteIncoming = i % 2 == 0, forceReplace = true)
+            assertNotNull(g)
+            staleGens.add(g!!)
+            if (i < 6) {
+                controller.cancel(clearFailure = true)
+            }
+        }
+        val activeGen = staleGens.removeAt(staleGens.lastIndex)
+        for (stale in staleGens) {
+            assertFalse(controller.markPrepared(stale, 180_000L))
+            assertFalse(controller.markPrepareFailed(stale))
+            assertNull(controller.startCrossfade(stale, 5_000L, isManualTrigger = true, nowRealtimeMs = 0L))
+            assertFalse(controller.consumeIncomingStart(stale))
+            assertNull(controller.beginComplete(stale))
+        }
+        assertTrue(controller.markPrepared(activeGen, 180_000L))
+        assertNotNull(controller.startCrossfade(activeGen, 4_000L, isManualTrigger = true, nowRealtimeMs = 1_000L))
+        assertTrue(controller.consumeIncomingStart(activeGen))
+        assertFalse(controller.consumeIncomingStart(activeGen))
+    }
+
+    @Test
+    fun outgoingEndOfMediaItemPromotesOnceWithoutPausingIncoming() {
+        val controller = CrossfadeController()
+        val gen = controller.requestPrepare("out", "in", 1, isRemoteIncoming = false)!!
+        assertTrue(controller.markPrepared(gen, 210_000L))
+        assertNotNull(controller.startCrossfade(gen, 5_000L, isManualTrigger = false, nowRealtimeMs = 5_000L))
+        assertTrue(controller.consumeIncomingStart(gen))
+
+        // Advance partway through crossfade
+        val mid = controller.tick(gen, 7_000L, outgoingIsPlaying = true, incomingIsBuffering = false, outgoingEnded = false, masterVolume = 1f)!!
+        assertEquals(0.4f, mid.progress, 1e-4f)
+        assertFalse(mid.shouldComplete)
+
+        // Outgoing hits END_OF_MEDIA_ITEM: playWhenReady=false, isPlaying=false, outgoingEnded=true
+        val promoteTick = controller.tick(gen, 7_050L, outgoingIsPlaying = false, incomingIsBuffering = false, outgoingEnded = true, masterVolume = 1f)!!
+        assertTrue(promoteTick.shouldComplete)
+        assertEquals(1f, promoteTick.progress, 1e-4f)
+        assertEquals(CrossfadeState.CROSSFADING, promoteTick.state)
+
+        // Only a single promotion claim is allowed
+        val claimed = controller.beginComplete(gen)
+        assertNotNull(claimed)
+        assertEquals(CrossfadeSession.PauseReason.NONE, claimed!!.pauseReason)
+        assertNull(controller.beginComplete(gen))
+        controller.finishComplete(gen)
+        assertEquals(CrossfadeState.IDLE, controller.state)
+    }
 }

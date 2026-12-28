@@ -564,6 +564,8 @@ jobs:
           NOVA_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           NOVA_BROADCAST_REGISTER_URL: ${{ secrets.NOVA_BROADCAST_REGISTER_URL }}
           NOVA_BROADCAST_CLIENT_KEY: ${{ secrets.NOVA_BROADCAST_CLIENT_KEY }}
+          NOVA_GOOGLE_WEB_CLIENT_ID: ${{ secrets.NOVA_GOOGLE_WEB_CLIENT_ID }}
+          NOVA_PREMIUM_VERIFY_URL: ${{ secrets.NOVA_PREMIUM_VERIFY_URL }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YOUTUBE_REGION_CODE: ${{ vars.YOUTUBE_REGION_CODE || 'MA' }}
         run: ./gradlew assembleRelease --stacktrace

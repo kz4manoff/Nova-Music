@@ -83,7 +83,8 @@ class NovaAuthManager(
                 isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
                 userProfile = null,
                 entitlement = SubscriptionEntitlement.FREE,
-                verificationState = EntitlementVerificationState(),
+                verificationStatus = EntitlementVerificationStatus.IDLE,
+                verificationMessage = null,
                 syncState = CloudSyncState()
             )
             return@AuthStateListener
@@ -101,8 +102,7 @@ class NovaAuthManager(
             isGoogleSignInConfigured = resolveGoogleWebClientId() != null,
             userProfile = profile,
             hasCustomPhoto = customAvatarFile(profile.uid)?.exists() == true,
-            entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement,
-            verificationState = if (accountChanged) EntitlementVerificationState() else _uiState.value.verificationState
+            entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement
         )
 
         scope.launch {
@@ -151,8 +151,14 @@ class NovaAuthManager(
         }
 
         scope.launch {
-            entitlementRepository.verificationState.collect { verification ->
-                _uiState.value = _uiState.value.copy(verificationState = verification)
+            entitlementRepository.verificationStatus.collect { status ->
+                _uiState.value = _uiState.value.copy(verificationStatus = status)
+            }
+        }
+
+        scope.launch {
+            entitlementRepository.verificationMessage.collect { message ->
+                _uiState.value = _uiState.value.copy(verificationMessage = message)
             }
         }
 
@@ -316,7 +322,8 @@ class NovaAuthManager(
             isLoading = false,
             userProfile = null,
             entitlement = SubscriptionEntitlement.FREE,
-            verificationState = EntitlementVerificationState(),
+            verificationStatus = EntitlementVerificationStatus.IDLE,
+            verificationMessage = null,
             syncState = CloudSyncState(),
             infoMessage = "Signed out securely."
         )

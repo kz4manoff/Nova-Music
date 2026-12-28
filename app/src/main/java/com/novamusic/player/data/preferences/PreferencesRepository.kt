@@ -28,7 +28,9 @@ import com.novamusic.player.data.model.SortOrder
 import com.novamusic.player.data.model.ThemeMode
 import com.novamusic.player.audio.AudioEffectsPersistenceState
 import com.novamusic.player.audio.ReverbConfig
+import com.novamusic.player.audio.ReverbMode
 import com.novamusic.player.audio.ReverbPreset
+import com.novamusic.player.audio.SlowedPitchMode
 import com.novamusic.player.audio.SmartSilenceConfig
 import com.novamusic.player.audio.SpatialConfig
 import com.novamusic.player.audio.SpatialPreset
@@ -219,11 +221,21 @@ class PreferencesRepository(private val context: Context) {
 
         // Audio Effects Pro & Per-Track Fade Persistence
         val REVERB_ENABLED = booleanPreferencesKey("fx_reverb_enabled")
+        val REVERB_MODE = stringPreferencesKey("fx_reverb_mode")
         val REVERB_PRESET = stringPreferencesKey("fx_reverb_preset")
         val REVERB_INTENSITY = floatPreferencesKey("fx_reverb_intensity")
         val REVERB_ROOM_SIZE = floatPreferencesKey("fx_reverb_room_size")
         val REVERB_DECAY_SEC = floatPreferencesKey("fx_reverb_decay_sec")
         val REVERB_WET_DRY = floatPreferencesKey("fx_reverb_wet_dry")
+        val SLOWED_SPEED = floatPreferencesKey("fx_slowed_speed")
+        val SLOWED_PITCH_MODE = stringPreferencesKey("fx_slowed_pitch_mode")
+        val SLOWED_INTENSITY = floatPreferencesKey("fx_slowed_intensity")
+        val SLOWED_DECAY_SEC = floatPreferencesKey("fx_slowed_decay_sec")
+        val SLOWED_WET_DRY = floatPreferencesKey("fx_slowed_wet_dry")
+        val STADIUM_ROOM_SIZE = floatPreferencesKey("fx_stadium_room_size")
+        val STADIUM_DECAY_SEC = floatPreferencesKey("fx_stadium_decay_sec")
+        val STADIUM_WET_DRY = floatPreferencesKey("fx_stadium_wet_dry")
+        val STADIUM_INTENSITY = floatPreferencesKey("fx_stadium_intensity")
 
         val SPATIAL_ENABLED = booleanPreferencesKey("fx_spatial_enabled")
         val SPATIAL_PRESET = stringPreferencesKey("fx_spatial_preset")
@@ -855,14 +867,26 @@ class PreferencesRepository(private val context: Context) {
     suspend fun getAudioEffectsPersistenceStateOnce(): AudioEffectsPersistenceState {
         val prefs = context.dataStore.data.first()
         val reverbPreset = ReverbPreset.fromStorageKey(prefs[Keys.REVERB_PRESET])
+        val reverbMode = ReverbMode.fromStorageKey(prefs[Keys.REVERB_MODE])
+        val slowedPitchMode = SlowedPitchMode.fromStorageKey(prefs[Keys.SLOWED_PITCH_MODE])
         val spatialPreset = SpatialPreset.fromStorageKey(prefs[Keys.SPATIAL_PRESET])
         val reverb = ReverbConfig(
             enabled = prefs[Keys.REVERB_ENABLED] ?: false,
+            mode = reverbMode,
             preset = reverbPreset,
             intensity = prefs[Keys.REVERB_INTENSITY] ?: reverbPreset.defaultIntensity,
             roomSize = prefs[Keys.REVERB_ROOM_SIZE] ?: reverbPreset.defaultRoomSize,
             decayTimeSec = prefs[Keys.REVERB_DECAY_SEC] ?: reverbPreset.defaultDecaySec,
-            wetDryMix = prefs[Keys.REVERB_WET_DRY] ?: reverbPreset.defaultWetMix
+            wetDryMix = prefs[Keys.REVERB_WET_DRY] ?: reverbPreset.defaultWetMix,
+            slowedSpeed = prefs[Keys.SLOWED_SPEED] ?: ReverbConfig.DEFAULT_SLOWED_SPEED,
+            slowedPitchMode = slowedPitchMode,
+            slowedReverbIntensity = prefs[Keys.SLOWED_INTENSITY] ?: ReverbConfig.DEFAULT_SLOWED_INTENSITY,
+            slowedDecaySec = prefs[Keys.SLOWED_DECAY_SEC] ?: ReverbConfig.DEFAULT_SLOWED_DECAY_SEC,
+            slowedWetDryMix = prefs[Keys.SLOWED_WET_DRY] ?: ReverbConfig.DEFAULT_SLOWED_WET_DRY,
+            stadiumRoomSize = prefs[Keys.STADIUM_ROOM_SIZE] ?: ReverbConfig.DEFAULT_STADIUM_ROOM_SIZE,
+            stadiumDecaySec = prefs[Keys.STADIUM_DECAY_SEC] ?: ReverbConfig.DEFAULT_STADIUM_DECAY_SEC,
+            stadiumWetDryMix = prefs[Keys.STADIUM_WET_DRY] ?: ReverbConfig.DEFAULT_STADIUM_WET_DRY,
+            stadiumIntensity = prefs[Keys.STADIUM_INTENSITY] ?: ReverbConfig.DEFAULT_STADIUM_INTENSITY
         ).normalized()
         val spatial = SpatialConfig(
             enabled = prefs[Keys.SPATIAL_ENABLED] ?: false,
@@ -895,11 +919,21 @@ class PreferencesRepository(private val context: Context) {
         val c = config.normalized()
         context.dataStore.edit { prefs ->
             prefs[Keys.REVERB_ENABLED] = c.enabled
+            prefs[Keys.REVERB_MODE] = c.mode.name
             prefs[Keys.REVERB_PRESET] = c.preset.name
             prefs[Keys.REVERB_INTENSITY] = c.intensity
             prefs[Keys.REVERB_ROOM_SIZE] = c.roomSize
             prefs[Keys.REVERB_DECAY_SEC] = c.decayTimeSec
             prefs[Keys.REVERB_WET_DRY] = c.wetDryMix
+            prefs[Keys.SLOWED_SPEED] = c.slowedSpeed
+            prefs[Keys.SLOWED_PITCH_MODE] = c.slowedPitchMode.name
+            prefs[Keys.SLOWED_INTENSITY] = c.slowedReverbIntensity
+            prefs[Keys.SLOWED_DECAY_SEC] = c.slowedDecaySec
+            prefs[Keys.SLOWED_WET_DRY] = c.slowedWetDryMix
+            prefs[Keys.STADIUM_ROOM_SIZE] = c.stadiumRoomSize
+            prefs[Keys.STADIUM_DECAY_SEC] = c.stadiumDecaySec
+            prefs[Keys.STADIUM_WET_DRY] = c.stadiumWetDryMix
+            prefs[Keys.STADIUM_INTENSITY] = c.stadiumIntensity
         }
     }
 

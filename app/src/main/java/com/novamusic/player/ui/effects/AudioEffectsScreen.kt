@@ -85,7 +85,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novamusic.player.audio.AudioEffectsState
 import com.novamusic.player.audio.AudioLevelsSnapshot
 import com.novamusic.player.audio.CrossfadePreset
+import com.novamusic.player.audio.ReverbConfig
+import com.novamusic.player.audio.ReverbMode
 import com.novamusic.player.audio.ReverbPreset
+import com.novamusic.player.audio.SlowedPitchMode
 import com.novamusic.player.audio.SpatialPreset
 import com.novamusic.player.audio.TrackFadeConfig
 import com.novamusic.player.audio.TrackFadeEngine
@@ -233,7 +236,7 @@ fun AudioEffectsScreen(
             )
         }
 
-        // REVERB PRO
+        // REVERB PRO (Normal / Slowed + Reverb / Stadium — mutually exclusive)
         item(key = "fx_reverb_pro") {
             ReverbProCard(
                 fxState = fxState,
@@ -241,6 +244,10 @@ fun AudioEffectsScreen(
                 onToggleEnabled = { checked ->
                     performHaptic()
                     requirePremium(viewModel.setReverbEnabled(checked))
+                },
+                onSelectMode = { mode ->
+                    performHaptic()
+                    requirePremium(viewModel.selectReverbMode(mode))
                 },
                 onSelectPreset = { preset ->
                     performHaptic()
@@ -250,6 +257,18 @@ fun AudioEffectsScreen(
                 onRoomSizeChange = { requirePremium(viewModel.setReverbRoomSize(it)) },
                 onDecayChange = { requirePremium(viewModel.setReverbDecayTime(it)) },
                 onWetDryChange = { requirePremium(viewModel.setReverbWetDryMix(it)) },
+                onSlowedSpeedChange = { requirePremium(viewModel.setSlowedSpeed(it)) },
+                onSlowedPitchModeChange = { mode ->
+                    performHaptic()
+                    requirePremium(viewModel.setSlowedPitchMode(mode))
+                },
+                onSlowedIntensityChange = { requirePremium(viewModel.setSlowedReverbIntensity(it)) },
+                onSlowedDecayChange = { requirePremium(viewModel.setSlowedDecayTime(it)) },
+                onSlowedWetDryChange = { requirePremium(viewModel.setSlowedWetDryMix(it)) },
+                onStadiumRoomSizeChange = { requirePremium(viewModel.setStadiumRoomSize(it)) },
+                onStadiumDecayChange = { requirePremium(viewModel.setStadiumDecayTime(it)) },
+                onStadiumWetDryChange = { requirePremium(viewModel.setStadiumWetDryMix(it)) },
+                onStadiumIntensityChange = { requirePremium(viewModel.setStadiumIntensity(it)) },
                 onLockedTap = {
                     performHaptic()
                     onOpenStudioPro()
@@ -647,16 +666,31 @@ private fun ReverbProCard(
     fxState: AudioEffectsState,
     locked: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
+    onSelectMode: (ReverbMode) -> Unit,
     onSelectPreset: (ReverbPreset) -> Unit,
     onIntensityChange: (Float) -> Unit,
     onRoomSizeChange: (Float) -> Unit,
     onDecayChange: (Float) -> Unit,
     onWetDryChange: (Float) -> Unit,
+    onSlowedSpeedChange: (Float) -> Unit,
+    onSlowedPitchModeChange: (SlowedPitchMode) -> Unit,
+    onSlowedIntensityChange: (Float) -> Unit,
+    onSlowedDecayChange: (Float) -> Unit,
+    onSlowedWetDryChange: (Float) -> Unit,
+    onStadiumRoomSizeChange: (Float) -> Unit,
+    onStadiumDecayChange: (Float) -> Unit,
+    onStadiumWetDryChange: (Float) -> Unit,
+    onStadiumIntensityChange: (Float) -> Unit,
     onLockedTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cfg = fxState.reverb
     val active = cfg.enabled && !locked
+    val headerSubtitle = when (cfg.mode) {
+        ReverbMode.NORMAL_REVERB -> cfg.preset.description
+        ReverbMode.SLOWED_REVERB -> cfg.mode.description
+        ReverbMode.STADIUM_REVERB -> cfg.mode.description
+    }
 
     LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -669,74 +703,217 @@ private fun ReverbProCard(
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             EffectSectionHeader(
                 icon = Icons.Rounded.Waves,
-                title = "Reverb Pro",
-                subtitle = cfg.preset.description,
+                title = "Reverb Studio",
+                subtitle = headerSubtitle,
                 isPremiumBadge = locked,
                 checked = active,
                 onCheckedChange = { onToggleEnabled(it) },
                 onLockedTap = onLockedTap
             )
 
-            // 5 Presets Row
+            // Mutually exclusive Reverb Mode selector (only one engine runs at a time).
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ReverbPreset.entries.forEach { preset ->
-                    val selected = cfg.preset == preset
+                ReverbMode.entries.forEach { mode ->
+                    val modeBadge = when (mode) {
+                        ReverbMode.NORMAL_REVERB -> "Studio"
+                        ReverbMode.SLOWED_REVERB -> String.format(Locale.US, "%.2f×", cfg.slowedSpeed)
+                        ReverbMode.STADIUM_REVERB -> String.format(Locale.US, "%.1fs", cfg.stadiumDecaySec)
+                    }
                     EffectPresetCard(
-                        title = preset.label,
-                        subtitle = String.format(Locale.US, "%.1fs", preset.defaultDecaySec),
-                        selected = selected && !locked,
+                        title = mode.label,
+                        subtitle = modeBadge,
+                        selected = cfg.mode == mode && !locked,
                         locked = locked,
-                        onClick = { onSelectPreset(preset) }
+                        onClick = { onSelectMode(mode) }
                     )
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                EffectSliderRow(
-                    label = "Reverb Intensity",
-                    valueText = "${(cfg.intensity * 100f).roundToInt()}%",
-                    value = cfg.intensity,
-                    valueRange = 0f..1f,
-                    enabled = active,
-                    locked = locked,
-                    onValueChange = onIntensityChange,
-                    onLockedTap = onLockedTap
-                )
-                EffectSliderRow(
-                    label = "Room Size",
-                    valueText = "${(cfg.roomSize * 100f).roundToInt()}%",
-                    value = cfg.roomSize,
-                    valueRange = 0.05f..1f,
-                    enabled = active,
-                    locked = locked,
-                    onValueChange = onRoomSizeChange,
-                    onLockedTap = onLockedTap
-                )
-                EffectSliderRow(
-                    label = "Decay Time",
-                    valueText = String.format(Locale.US, "%.1f s", cfg.decayTimeSec),
-                    value = cfg.decayTimeSec,
-                    valueRange = 0.2f..8.0f,
-                    enabled = active,
-                    locked = locked,
-                    onValueChange = onDecayChange,
-                    onLockedTap = onLockedTap
-                )
-                EffectSliderRow(
-                    label = "Wet / Dry Mix",
-                    valueText = "${(cfg.wetDryMix * 100f).roundToInt()}%",
-                    value = cfg.wetDryMix,
-                    valueRange = 0f..1f,
-                    enabled = active,
-                    locked = locked,
-                    onValueChange = onWetDryChange,
-                    onLockedTap = onLockedTap
-                )
+            when (cfg.mode) {
+                ReverbMode.NORMAL_REVERB -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ReverbPreset.entries.forEach { preset ->
+                            val selected = cfg.preset == preset
+                            EffectPresetCard(
+                                title = preset.label,
+                                subtitle = String.format(Locale.US, "%.1fs", preset.defaultDecaySec),
+                                selected = selected && !locked,
+                                locked = locked,
+                                onClick = { onSelectPreset(preset) }
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EffectSliderRow(
+                            label = "Reverb Intensity",
+                            valueText = "${(cfg.intensity * 100f).roundToInt()}%",
+                            value = cfg.intensity,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onIntensityChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Room Size",
+                            valueText = "${(cfg.roomSize * 100f).roundToInt()}%",
+                            value = cfg.roomSize,
+                            valueRange = 0.05f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onRoomSizeChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Decay Time",
+                            valueText = String.format(Locale.US, "%.1f s", cfg.decayTimeSec),
+                            value = cfg.decayTimeSec,
+                            valueRange = ReverbConfig.MIN_DECAY_SEC..ReverbConfig.MAX_DECAY_SEC,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onDecayChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Wet / Dry Mix",
+                            valueText = "${(cfg.wetDryMix * 100f).roundToInt()}%",
+                            value = cfg.wetDryMix,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onWetDryChange,
+                            onLockedTap = onLockedTap
+                        )
+                    }
+                }
+
+                ReverbMode.SLOWED_REVERB -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SlowedPitchMode.entries.forEach { pitchMode ->
+                            val subtitle = when (pitchMode) {
+                                SlowedPitchMode.NATURAL -> "Tape pitch"
+                                SlowedPitchMode.PRESERVE_PITCH -> "Same key"
+                            }
+                            EffectPresetCard(
+                                title = pitchMode.label,
+                                subtitle = subtitle,
+                                selected = cfg.slowedPitchMode == pitchMode && !locked,
+                                locked = locked,
+                                onClick = { onSlowedPitchModeChange(pitchMode) }
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EffectSliderRow(
+                            label = "Playback Speed",
+                            valueText = String.format(Locale.US, "%.2f×", cfg.slowedSpeed),
+                            value = cfg.slowedSpeed,
+                            valueRange = ReverbConfig.MIN_SLOWED_SPEED..ReverbConfig.MAX_SLOWED_SPEED,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onSlowedSpeedChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Reverb Intensity",
+                            valueText = "${(cfg.slowedReverbIntensity * 100f).roundToInt()}%",
+                            value = cfg.slowedReverbIntensity,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onSlowedIntensityChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Decay Time",
+                            valueText = String.format(Locale.US, "%.1f s", cfg.slowedDecaySec),
+                            value = cfg.slowedDecaySec,
+                            valueRange = ReverbConfig.MIN_DECAY_SEC..ReverbConfig.MAX_SLOWED_DECAY_SEC,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onSlowedDecayChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Wet / Dry Mix",
+                            valueText = "${(cfg.slowedWetDryMix * 100f).roundToInt()}%",
+                            value = cfg.slowedWetDryMix,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onSlowedWetDryChange,
+                            onLockedTap = onLockedTap
+                        )
+                    }
+
+                    Text(
+                        text = "Applies in real time without modifying your original audio file.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary.copy(alpha = 0.85f)
+                    )
+                }
+
+                ReverbMode.STADIUM_REVERB -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EffectSliderRow(
+                            label = "Stadium Size",
+                            valueText = "${(cfg.stadiumRoomSize * 100f).roundToInt()}%",
+                            value = cfg.stadiumRoomSize,
+                            valueRange = 0.35f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onStadiumRoomSizeChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Decay Time",
+                            valueText = String.format(Locale.US, "%.1f s", cfg.stadiumDecaySec),
+                            value = cfg.stadiumDecaySec,
+                            valueRange = ReverbConfig.MIN_STADIUM_DECAY_SEC..ReverbConfig.MAX_STADIUM_DECAY_SEC,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onStadiumDecayChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Wet / Dry Mix",
+                            valueText = "${(cfg.stadiumWetDryMix * 100f).roundToInt()}%",
+                            value = cfg.stadiumWetDryMix,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onStadiumWetDryChange,
+                            onLockedTap = onLockedTap
+                        )
+                        EffectSliderRow(
+                            label = "Stadium Intensity",
+                            valueText = "${(cfg.stadiumIntensity * 100f).roundToInt()}%",
+                            value = cfg.stadiumIntensity,
+                            valueRange = 0f..1f,
+                            enabled = active,
+                            locked = locked,
+                            onValueChange = onStadiumIntensityChange,
+                            onLockedTap = onLockedTap
+                        )
+                    }
+                }
             }
         }
     }

@@ -1,12 +1,10 @@
 package com.novamusic.player.auth
 
 import android.content.Context
-import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
 import com.novamusic.player.BuildConfig
@@ -31,7 +29,7 @@ data class EntitlementRefreshResult(
     val entitlement: SubscriptionEntitlement,
     val verifiedFromServer: Boolean,
     val message: String,
-    val verificationStatus: EntitlementVerificationStatus = if (verifiedFromServer) {
+    val status: EntitlementVerificationStatus = if (verifiedFromServer) {
         if (entitlement.tier.isPaidOrFounder) EntitlementVerificationStatus.VERIFIED_PRO
         else EntitlementVerificationStatus.VERIFIED_FREE
     } else {
@@ -61,8 +59,11 @@ class EntitlementRepository(
     private val _entitlement = MutableStateFlow(SubscriptionEntitlement.FREE)
     val entitlement: StateFlow<SubscriptionEntitlement> = _entitlement.asStateFlow()
 
-    private val _verificationState = MutableStateFlow(EntitlementVerificationState())
-    val verificationState: StateFlow<EntitlementVerificationState> = _verificationState.asStateFlow()
+    private val _verificationStatus = MutableStateFlow(EntitlementVerificationStatus.IDLE)
+    val verificationStatus: StateFlow<EntitlementVerificationStatus> = _verificationStatus.asStateFlow()
+
+    private val _verificationMessage = MutableStateFlow<String?>(null)
+    val verificationMessage: StateFlow<String?> = _verificationMessage.asStateFlow()
 
     @Volatile
     private var privateListenerRegistration: ListenerRegistration? = null
@@ -85,7 +86,8 @@ class EntitlementRepository(
     fun resetToFree() {
         stopRealtimeListener()
         _entitlement.value = SubscriptionEntitlement.FREE
-        _verificationState.value = EntitlementVerificationState()
+        _verificationStatus.value = EntitlementVerificationStatus.IDLE
+        _verificationMessage.value = null
     }
 
     /**
@@ -167,28 +169,6 @@ class EntitlementRepository(
                 return@addSnapshotListener
             }
             if (error != null || snapshot == null) {
-                if (error != null) {
-                    val code = error.code.name
-                    Log.w(TAG, "Firestore listener error on $path: code=$code message=${error.message}")
-                    val nowErrMs = System.currentTimeMillis()
-                    val (resolvedErrEnt, errState) = EntitlementVerifier.resolveServerFetchFailure(
-                        signedInUid = signedInUid,
-                        previousEntitlement = _entitlement.value,
-                        errorCode = code,
-                        errorMessage = error.message,
-                        nowEpochMs = nowErrMs
-                    )
-                    if (errState.status == EntitlementVerificationStatus.ERROR_PERMISSION_DENIED ||
-                        errState.status == EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
-                    ) {
-                        // Only update error state when no other doc is actively verified PRO.
-                        val current = _entitlement.value
-                        if (!(current.uid == signedInUid && current.isActivePremium(signedInUid, nowErrMs))) {
-                            _entitlement.value = resolvedErrEnt
-                            _verificationState.value = errState
-                        }
-                    }
-                }
                 // Do not optimistically unlock or wipe out a valid entitlement from the other document.
                 return@addSnapshotListener
             }
@@ -242,14 +222,6 @@ class EntitlementRepository(
                 }
             }
             applyVerifiedEntitlement(signedInUid, resolved, nowMs)
-            if (!snapshot.metadata.isFromCache) {
-                val activeNow = resolved.isActivePremium(signedInUid, nowMs)
-                _verificationState.value = EntitlementVerificationState(
-                    status = if (activeNow) EntitlementVerificationStatus.VERIFIED_PRO else EntitlementVerificationStatus.VERIFIED_FREE,
-                    message = if (activeNow) "${resolved.sourceDisplayLabel} verified." else null,
-                    lastCheckedEpochMs = nowMs
-                )
-            }
         }
 
     private fun applyVerifiedEntitlement(
@@ -258,6 +230,15 @@ class EntitlementRepository(
         nowMs: Long
     ) {
         _entitlement.value = parsed
+        val active = parsed.isActivePremium(signedInUid, nowMs)
+        if (parsed.isServerVerified) {
+            _verificationStatus.value = if (active) {
+                EntitlementVerificationStatus.VERIFIED_PRO
+            } else {
+                EntitlementVerificationStatus.VERIFIED_FREE
+            }
+            _verificationMessage.value = null
+        }
         scheduleExpiryCheck(signedInUid, parsed, nowMs)
     }
 
@@ -313,8 +294,7 @@ class EntitlementRepository(
             return@withContext EntitlementRefreshResult(
                 entitlement = SubscriptionEntitlement.FREE,
                 verifiedFromServer = false,
-                message = "Sign in with Google to verify your subscription.",
-                verificationStatus = EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
+                message = "Sign in with Google to verify your subscription."
             )
         }
 
@@ -325,56 +305,59 @@ class EntitlementRepository(
             return@withContext EntitlementRefreshResult(
                 entitlement = SubscriptionEntitlement.FREE,
                 verifiedFromServer = false,
-                message = "Active Google session could not be verified.",
-                verificationStatus = EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
+                message = "Active Google session could not be verified."
             )
         }
 
-        _verificationState.value = EntitlementVerificationState(
-            status = EntitlementVerificationStatus.VERIFYING,
-            message = "Verifying Studio PRO membership…",
-            lastCheckedEpochMs = System.currentTimeMillis()
-        )
+        val existingBefore = _entitlement.value
+        val alreadyVerifiedPro = existingBefore.uid == signedInUid &&
+            existingBefore.isActivePremium(signedInUid, System.currentTimeMillis())
+        if (!alreadyVerifiedPro) {
+            _verificationStatus.value = EntitlementVerificationStatus.LOADING
+            _verificationMessage.value = "Verifying your Studio PRO membership…"
+        }
 
-        // Optional backend receipt-verification hook if configured via NOVA_PREMIUM_VERIFY_URL.
+        // Optional backend verification hook if configured via NOVA_PREMIUM_VERIFY_URL.
         // Authenticates strictly with a fresh Firebase ID token (never sends client-claimed tier).
-        var backendHttpCode: Int? = null
-        var backendErrorDetail: String? = null
+        var backendVerifiedEntitlement: SubscriptionEntitlement? = null
         if (triggerBackendRefresh && BuildConfig.PREMIUM_VERIFY_URL.isNotBlank()) {
-            val endpoint = BuildConfig.PREMIUM_VERIFY_URL.trim()
-            runCatching {
+            val backendRes = runCatching {
                 val idToken = currentUser.getIdToken(true).await().token
                 if (!idToken.isNullOrBlank()) {
-                    callBackendVerifyEndpoint(endpoint, idToken)
-                } else {
-                    0
-                }
-            }.onSuccess { code ->
-                backendHttpCode = code
-                if (code !in 200..299) {
-                    backendErrorDetail = "HTTP $code"
-                    Log.w(TAG, "Backend entitlement refresh returned HTTP $code from ${safeEndpointHost(endpoint)}")
-                }
-            }.onFailure { err ->
-                backendErrorDetail = err.javaClass.simpleName
-                Log.w(TAG, "Backend entitlement refresh failed (${err.javaClass.simpleName}) at ${safeEndpointHost(endpoint)}: ${err.message}")
+                    callBackendVerifyEndpointWithBody(BuildConfig.PREMIUM_VERIFY_URL, idToken)
+                } else null
+            }.getOrNull()
+            if (backendRes != null && backendRes.first in 200..299 && !backendRes.second.isNullOrBlank()) {
+                backendVerifiedEntitlement = parseBackendEntitlementJson(
+                    expectedUid = signedInUid,
+                    responseBody = backendRes.second.orEmpty(),
+                    nowEpochMs = System.currentTimeMillis()
+                )
             }
         }
 
         val firestore = safeFirestore()
             ?: run {
-                val state = EntitlementVerificationState(
-                    status = EntitlementVerificationStatus.NOT_CONFIGURED,
-                    message = EntitlementErrorMapper.NOT_CONFIGURED_MESSAGE,
-                    lastCheckedEpochMs = System.currentTimeMillis()
-                )
+                val nowMs = System.currentTimeMillis()
+                if (backendVerifiedEntitlement != null) {
+                    applyVerifiedEntitlement(signedInUid, backendVerifiedEntitlement, nowMs)
+                    val active = backendVerifiedEntitlement.isActivePremium(signedInUid, nowMs)
+                    return@withContext EntitlementRefreshResult(
+                        entitlement = backendVerifiedEntitlement,
+                        verifiedFromServer = true,
+                        message = if (active) "Studio PRO verified for your Google account." else "No active Studio PRO subscription found for this account.",
+                        status = if (active) EntitlementVerificationStatus.VERIFIED_PRO else EntitlementVerificationStatus.VERIFIED_FREE
+                    )
+                }
                 _entitlement.value = SubscriptionEntitlement.FREE
-                _verificationState.value = state
+                _verificationStatus.value = EntitlementVerificationStatus.ERROR_SERVER
+                val msg = "Cloud verification is not configured in this build. Please update the app or contact support."
+                _verificationMessage.value = msg
                 return@withContext EntitlementRefreshResult(
                     entitlement = SubscriptionEntitlement.FREE,
                     verifiedFromServer = false,
-                    message = state.message.orEmpty(),
-                    verificationStatus = state.status
+                    message = msg,
+                    status = EntitlementVerificationStatus.ERROR_SERVER
                 )
             }
 
@@ -390,53 +373,84 @@ class EntitlementRepository(
             if (activeUserNow != signedInUid) {
                 // Account changed mid-request; discard stale response to prevent cross-account bleed.
                 _entitlement.value = SubscriptionEntitlement.FREE
-                _verificationState.value = EntitlementVerificationState()
+                _verificationStatus.value = EntitlementVerificationStatus.IDLE
+                _verificationMessage.value = null
                 return@withContext EntitlementRefreshResult(
                     entitlement = SubscriptionEntitlement.FREE,
                     verifiedFromServer = false,
                     message = "Account changed during verification.",
-                    verificationStatus = EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
+                    status = EntitlementVerificationStatus.IDLE
                 )
             }
 
             val nowMs = System.currentTimeMillis()
             if (privateFetch.isFailure && userDocFetch.isFailure) {
+                // If HTTPS verification backend is configured, attempt fallback before reporting failure.
+                if (backendVerifiedEntitlement == null && BuildConfig.PREMIUM_VERIFY_URL.isNotBlank()) {
+                    val backendRes = runCatching {
+                        val idToken = currentUser.getIdToken(false).await().token
+                        if (!idToken.isNullOrBlank()) {
+                            callBackendVerifyEndpointWithBody(BuildConfig.PREMIUM_VERIFY_URL, idToken)
+                        } else null
+                    }.getOrNull()
+                    if (backendRes != null && backendRes.first in 200..299 && !backendRes.second.isNullOrBlank()) {
+                        backendVerifiedEntitlement = parseBackendEntitlementJson(
+                            expectedUid = signedInUid,
+                            responseBody = backendRes.second.orEmpty(),
+                            nowEpochMs = nowMs
+                        )
+                    }
+                }
+                if (backendVerifiedEntitlement != null) {
+                    applyVerifiedEntitlement(signedInUid, backendVerifiedEntitlement, nowMs)
+                    val active = backendVerifiedEntitlement.isActivePremium(signedInUid, nowMs)
+                    return@withContext EntitlementRefreshResult(
+                        entitlement = backendVerifiedEntitlement,
+                        verifiedFromServer = true,
+                        message = when {
+                            backendVerifiedEntitlement.isFounderProForUser(signedInUid) -> "FOUNDER PRO access verified for your Google account."
+                            backendVerifiedEntitlement.isPermanentManualGrant && active -> "Permanent Studio PRO access verified for your Google account."
+                            active -> "Studio PRO verified for your Google account."
+                            else -> "No active Studio PRO subscription found for this account."
+                        },
+                        status = if (active) EntitlementVerificationStatus.VERIFIED_PRO else EntitlementVerificationStatus.VERIFIED_FREE
+                    )
+                }
+
                 val err = privateFetch.exceptionOrNull() ?: userDocFetch.exceptionOrNull()
-                val errCode = extractFirestoreErrorCode(err)
                 val errMsg = err?.message.orEmpty()
-                Log.w(
-                    TAG,
-                    "Both Firestore entitlement reads failed for uid=${signedInUid.take(6)}… code=$errCode message=$errMsg backend=$backendErrorDetail"
-                )
-                val (resolvedEnt, errState) = EntitlementVerifier.resolveServerFetchFailure(
-                    signedInUid = signedInUid,
-                    previousEntitlement = _entitlement.value,
-                    errorCode = errCode,
-                    errorMessage = errMsg,
-                    nowEpochMs = nowMs
-                )
-                val finalState = errState.copy(httpCode = backendHttpCode)
-                _entitlement.value = resolvedEnt
-                _verificationState.value = finalState
+                val classifiedStatus = classifyVerificationError(err?.javaClass?.simpleName, errMsg)
+                val existing = _entitlement.value
+                // Keep an already-verified active entitlement for the SAME UID across transient offline/server
+                // errors so stale/failed refreshes never downgrade valid PRO access.
+                if (classifiedStatus != EntitlementVerificationStatus.ERROR_PERMISSION &&
+                    existing.uid == signedInUid &&
+                    existing.isActivePremium(signedInUid, nowMs)
+                ) {
+                    val keepMsg = "Subscription server temporarily unavailable. Keeping your previously verified Studio PRO access."
+                    _verificationStatus.value = classifiedStatus
+                    _verificationMessage.value = keepMsg
+                    return@withContext EntitlementRefreshResult(
+                        entitlement = existing,
+                        verifiedFromServer = false,
+                        message = keepMsg,
+                        status = classifiedStatus
+                    )
+                }
+                val failureMessage = verificationErrorMessage(classifiedStatus)
+                _entitlement.value = SubscriptionEntitlement.FREE
+                _verificationStatus.value = classifiedStatus
+                _verificationMessage.value = failureMessage
                 return@withContext EntitlementRefreshResult(
-                    entitlement = resolvedEnt,
+                    entitlement = SubscriptionEntitlement.FREE,
                     verifiedFromServer = false,
-                    message = finalState.message.orEmpty(),
-                    verificationStatus = finalState.status
+                    message = failureMessage,
+                    status = classifiedStatus
                 )
             }
 
             val privateSnap = privateFetch.getOrNull()
             val userDocSnap = userDocFetch.getOrNull()
-
-            if (privateFetch.isFailure) {
-                val err = privateFetch.exceptionOrNull()
-                Log.w(TAG, "Private entitlement read failed: code=${extractFirestoreErrorCode(err)} message=${err?.message}")
-            }
-            if (userDocFetch.isFailure) {
-                val err = userDocFetch.exceptionOrNull()
-                Log.w(TAG, "User document read failed: code=${extractFirestoreErrorCode(err)} message=${err?.message}")
-            }
 
             val parsedPrivate = if (privateSnap != null && privateSnap.exists() && privateSnap.data != null) {
                 EntitlementVerifier.fromServerMap(
@@ -469,32 +483,6 @@ class EntitlementRepository(
                 )
             }
 
-            val mergedIsActive = merged !== SubscriptionEntitlement.FREE &&
-                merged.isActivePremium(signedInUid, nowMs)
-            val partialFailure = privateFetch.isFailure || userDocFetch.isFailure
-
-            // Never silently convert a partial Firestore read failure into "verified FREE"!
-            if (!mergedIsActive && partialFailure) {
-                val err = privateFetch.exceptionOrNull() ?: userDocFetch.exceptionOrNull()
-                val errCode = extractFirestoreErrorCode(err)
-                val (resolvedEnt, errState) = EntitlementVerifier.resolveServerFetchFailure(
-                    signedInUid = signedInUid,
-                    previousEntitlement = _entitlement.value,
-                    errorCode = errCode,
-                    errorMessage = err?.message,
-                    nowEpochMs = nowMs
-                )
-                val finalState = errState.copy(httpCode = backendHttpCode)
-                _entitlement.value = resolvedEnt
-                _verificationState.value = finalState
-                return@withContext EntitlementRefreshResult(
-                    entitlement = resolvedEnt,
-                    verifiedFromServer = false,
-                    message = finalState.message.orEmpty(),
-                    verificationStatus = finalState.status
-                )
-            }
-
             if (merged === SubscriptionEntitlement.FREE) {
                 val free = SubscriptionEntitlement(
                     uid = signedInUid,
@@ -504,70 +492,56 @@ class EntitlementRepository(
                     isServerVerified = true
                 )
                 applyVerifiedEntitlement(signedInUid, free, nowMs)
-                _verificationState.value = EntitlementVerificationState(
-                    status = EntitlementVerificationStatus.VERIFIED_FREE,
-                    message = "Free plan verified.",
-                    httpCode = backendHttpCode,
-                    lastCheckedEpochMs = nowMs
-                )
                 return@withContext EntitlementRefreshResult(
                     entitlement = free,
                     verifiedFromServer = true,
-                    message = "No active Studio PRO membership found for this account.",
-                    verificationStatus = EntitlementVerificationStatus.VERIFIED_FREE
+                    message = "No active Premium subscription found for this account.",
+                    status = EntitlementVerificationStatus.VERIFIED_FREE
                 )
             }
 
             applyVerifiedEntitlement(signedInUid, merged, nowMs)
             val activePremium = merged.isActivePremium(signedInUid, nowMs)
             val isFounder = merged.isFounderProForUser(signedInUid)
-            val verifiedMsg = when {
-                isFounder -> "FOUNDER PRO access verified for your Google account."
-                merged.isPermanentManualGrant && activePremium -> "Permanent Studio PRO access verified for your Google account."
-                merged.isLifetimeAdminGrant && activePremium -> "Lifetime Studio PRO access verified for your Google account."
-                merged.isPayPalPro && activePremium -> "PayPal Studio PRO subscription verified for your Google account."
-                merged.isPlayBillingPro && activePremium -> "Google Play Studio PRO membership verified."
-                activePremium -> "Studio PRO verified for your Google account."
-                merged.status.lowercase() == SubscriptionEntitlement.STATUS_EXPIRED -> "Your Studio PRO membership has expired."
-                merged.status.lowercase() == SubscriptionEntitlement.STATUS_REVOKED -> "Your Studio PRO access was revoked."
-                else -> "Account is on the Free plan."
-            }
-            val finalStatus = if (activePremium) {
-                EntitlementVerificationStatus.VERIFIED_PRO
-            } else {
-                EntitlementVerificationStatus.VERIFIED_FREE
-            }
-            _verificationState.value = EntitlementVerificationState(
-                status = finalStatus,
-                message = verifiedMsg,
-                httpCode = backendHttpCode,
-                lastCheckedEpochMs = nowMs
-            )
             EntitlementRefreshResult(
                 entitlement = merged,
                 verifiedFromServer = true,
-                message = verifiedMsg,
-                verificationStatus = finalStatus
+                message = when {
+                    isFounder -> "FOUNDER PRO access verified for your Google account."
+                    merged.isPermanentManualGrant && activePremium -> "Permanent Studio PRO access verified for your Google account."
+                    merged.isLifetimeAdminGrant && activePremium -> "Lifetime Studio PRO access verified for your Google account."
+                    activePremium -> "Studio PRO verified for your Google account."
+                    else -> "Account is on the Free plan."
+                },
+                status = if (activePremium) EntitlementVerificationStatus.VERIFIED_PRO else EntitlementVerificationStatus.VERIFIED_FREE
             )
         } catch (err: Exception) {
             val nowMs = System.currentTimeMillis()
-            val errCode = extractFirestoreErrorCode(err)
-            Log.w(TAG, "Unexpected entitlement verification failure: code=$errCode message=${err.message}")
-            val (resolvedEnt, errState) = EntitlementVerifier.resolveServerFetchFailure(
-                signedInUid = signedInUid,
-                previousEntitlement = _entitlement.value,
-                errorCode = errCode,
-                errorMessage = err.message,
-                nowEpochMs = nowMs
-            )
-            val finalState = errState.copy(httpCode = backendHttpCode)
-            _entitlement.value = resolvedEnt
-            _verificationState.value = finalState
+            val existing = _entitlement.value
+            val classifiedStatus = classifyVerificationError(err.javaClass.simpleName, err.message)
+            if (classifiedStatus != EntitlementVerificationStatus.ERROR_PERMISSION &&
+                existing.uid == signedInUid &&
+                existing.isActivePremium(signedInUid, nowMs)
+            ) {
+                val keepMsg = "Subscription server temporarily unavailable. Keeping your previously verified Studio PRO access."
+                _verificationStatus.value = classifiedStatus
+                _verificationMessage.value = keepMsg
+                return@withContext EntitlementRefreshResult(
+                    entitlement = existing,
+                    verifiedFromServer = false,
+                    message = keepMsg,
+                    status = classifiedStatus
+                )
+            }
+            val failureMessage = verificationErrorMessage(classifiedStatus)
+            _entitlement.value = SubscriptionEntitlement.FREE
+            _verificationStatus.value = classifiedStatus
+            _verificationMessage.value = failureMessage
             EntitlementRefreshResult(
-                entitlement = resolvedEnt,
+                entitlement = SubscriptionEntitlement.FREE,
                 verifiedFromServer = false,
-                message = finalState.message.orEmpty(),
-                verificationStatus = finalState.status
+                message = failureMessage,
+                status = classifiedStatus
             )
         }
     }
@@ -595,17 +569,7 @@ class EntitlementRepository(
         else -> null
     }
 
-    private fun extractFirestoreErrorCode(err: Throwable?): String? = when (err) {
-        is FirebaseFirestoreException -> err.code.name
-        null -> null
-        else -> err.javaClass.simpleName
-    }
-
-    private fun safeEndpointHost(endpointUrl: String): String =
-        runCatching { URL(endpointUrl).host }.getOrDefault("invalid-url")
-
     companion object {
-        private const val TAG = "EntitlementRepository"
         private val TIMESTAMP_KEYS = listOf(
             "verifiedAtEpochMs",
             "startedAtEpochMs",
@@ -700,9 +664,15 @@ class EntitlementRepository(
         endpointUrl: String,
         firebaseIdToken: String,
         payload: JSONObject = JSONObject().put("action", "restore")
-    ): Int {
+    ): Int = callBackendVerifyEndpointWithBody(endpointUrl, firebaseIdToken, payload).first
+
+    private fun callBackendVerifyEndpointWithBody(
+        endpointUrl: String,
+        firebaseIdToken: String,
+        payload: JSONObject = JSONObject().put("action", "restore")
+    ): Pair<Int, String?> {
         val url = URL(endpointUrl)
-        if (url.protocol != "https") return 0
+        if (url.protocol != "https") return 0 to null
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
@@ -715,10 +685,60 @@ class EntitlementRepository(
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(payload.toString())
             }
-            conn.responseCode
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            code to body
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun parseBackendEntitlementJson(
+        expectedUid: String,
+        responseBody: String,
+        nowEpochMs: Long
+    ): SubscriptionEntitlement? = runCatching {
+        val root = JSONObject(responseBody)
+        val entObj = root.optJSONObject("entitlement") ?: return@runCatching null
+        val map = mutableMapOf<String, Any?>()
+        val keys = entObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = if (entObj.isNull(k)) null else entObj.get(k)
+        }
+        val parsed = EntitlementVerifier.fromServerMap(
+            expectedUid = expectedUid,
+            fields = normalizeServerFields(map),
+            nowEpochMs = nowEpochMs
+        )
+        parsed.takeIf { it.uid == expectedUid && it.isServerVerified }
+    }.getOrNull()
+
+    private fun classifyVerificationError(errorClass: String?, rawMessage: String?): EntitlementVerificationStatus {
+        val msg = rawMessage.orEmpty()
+        val cls = errorClass.orEmpty()
+        return when {
+            msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
+                msg.contains("Missing or insufficient permissions", ignoreCase = true) ->
+                EntitlementVerificationStatus.ERROR_PERMISSION
+            cls.contains("Network", ignoreCase = true) ||
+                msg.contains("UNAVAILABLE", ignoreCase = true) ||
+                msg.contains("Unable to resolve host", ignoreCase = true) ||
+                msg.contains("offline", ignoreCase = true) ||
+                msg.contains("timeout", ignoreCase = true) ->
+                EntitlementVerificationStatus.ERROR_OFFLINE
+            else -> EntitlementVerificationStatus.ERROR_SERVER
+        }
+    }
+
+    private fun verificationErrorMessage(status: EntitlementVerificationStatus): String = when (status) {
+        EntitlementVerificationStatus.ERROR_PERMISSION ->
+            "Permission denied while reading subscription status from Firestore. Ensure the latest Firestore security rules are deployed."
+        EntitlementVerificationStatus.ERROR_OFFLINE ->
+            "You appear to be offline. Connect to the internet to verify your Studio PRO membership."
+        else ->
+            "Could not reach subscription server. Your plan could not be verified right now — tap Restore Purchases to retry."
     }
 
     private fun safeFirebaseAuth(): FirebaseAuth? = runCatching {

@@ -15,14 +15,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -47,6 +50,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.novamusic.player.AppContainer
+import com.novamusic.player.BuildConfig
 import com.novamusic.player.MainActivity
 import com.novamusic.player.NovaMusicApplication
 import com.novamusic.player.R
@@ -54,6 +58,9 @@ import com.novamusic.player.audio.CrossfadeController
 import com.novamusic.player.audio.CrossfadeQueueAction
 import com.novamusic.player.audio.CrossfadeSession
 import com.novamusic.player.audio.CrossfadeState
+import com.novamusic.player.audio.NextCommandDecision
+import com.novamusic.player.audio.NextCommandRouter
+import com.novamusic.player.audio.NextCommandSource
 import com.novamusic.player.audio.NovaAudioEffectsProcessor
 import com.novamusic.player.audio.PlaybackSourcePolicy
 import com.novamusic.player.audio.SmartShuffleEngine
@@ -102,11 +109,15 @@ class MusicService : MediaSessionService() {
     private var standbyEffectsProcessor: NovaAudioEffectsProcessor? = null
     private var standbyListener: Player.Listener? = null
     private val crossfadeController = CrossfadeController()
+    private val nextCommandRouter = NextCommandRouter()
     private var savedPauseAtEndOfMediaItems: Boolean? = null
     private var transitionMonitorJob: Job? = null
     private var crossfadeAnimJob: Job? = null
     private var pendingManualCrossfadeJob: Job? = null
+    private var postPromoteRampJob: Job? = null
     private var isPromotingDeck = false
+    private var outgoingEndedByEndOfMediaItem = false
+    private val incomingBufferStallTimeoutMs = 8_000L
 
     // Per-track smooth Fade In / Fade Out state (coordinated with TrackTransitionEngine).
     private var fadeMonitorJob: Job? = null
@@ -118,6 +129,9 @@ class MusicService : MediaSessionService() {
 
     @Volatile
     private var currentPlaybackMode: PlaybackMode = PlaybackMode.NORMAL
+
+    private var lastAppliedHandleFocus: Boolean? = null
+    private var lastAppliedWakeMode: Int? = null
 
     private var hasUserChangedMode = false
     private var isApplyingModeTransition = false
@@ -206,268 +220,7 @@ class MusicService : MediaSessionService() {
         noisyReceiverRegistered = true
         registerNetworkCallback()
 
-        activePlayerListener = object : Player.Listener {
-            private var lastOutgoingPositionMs: Long = 0L
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (!isPromotingDeck && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-                    container.equalizerManager.attachToSession(audioSessionId)
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPromotingDeck) return
-                if (!isPlaying) {
-                    persistCurrentPosition(container)
-                    stopWidgetTicker()
-                    pauseActiveCrossfade()
-                    stopFadeMonitor()
-                } else {
-                    streamRetryAttempts = 0
-                    pendingNetworkReconnect = false
-                    streamRetryJob?.cancel()
-                    startWidgetTicker(container)
-                    resumeActiveCrossfade(container)
-                    startTransitionMonitor(container)
-                    startFadeMonitor(container)
-                }
-                val currentSnapshot = exoPlayer.currentMediaItem?.let { item ->
-                    buildTrackedSnapshot(container, item)
-                }
-                container.listeningTracker.onIsPlayingChanged(
-                    isPlaying = isPlaying,
-                    currentTrack = currentSnapshot,
-                    currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                )
-                publishWidgetSnapshotFromService(container, forceFullUpdate = true)
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (isPromotingDeck) return
-                if (!playWhenReady) {
-                    pendingNetworkReconnect = false
-                    streamRetryJob?.cancel()
-                    pauseActiveCrossfade()
-                } else if (crossfadeController.isActiveOverlap && exoPlayer.isPlaying) {
-                    resumeActiveCrossfade(container)
-                }
-            }
-
-            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                if (isPromotingDeck) return
-                if (crossfadeController.hasLiveTransitionOrStandby) {
-                    val queueIds = (0 until exoPlayer.mediaItemCount).map {
-                        exoPlayer.getMediaItemAt(it).mediaId
-                    }
-                    val preferredNext = exoPlayer.nextMediaItemIndex.takeIf {
-                        it != C.INDEX_UNSET && it in queueIds.indices
-                    }
-                    when (crossfadeController.onQueueChanged(queueIds, preferredNext)) {
-                        CrossfadeQueueAction.None,
-                        is CrossfadeQueueAction.UpdateIncomingIndex,
-                        CrossfadeQueueAction.IncomingRemovedDuringActiveFade -> {
-                            // UpdateIncomingIndex is already applied inside CrossfadeController.
-                            // IncomingRemovedDuringActiveFade lets the live blend finish cleanly
-                            // while promoteStandbyToPrimary preserves remaining queued tracks.
-                        }
-                        CrossfadeQueueAction.CancelStandby -> {
-                            cancelCrossfadeAndReleaseStandby(
-                                restorePrimaryVolume = false,
-                                clearFailure = true
-                            )
-                        }
-                    }
-                }
-                if (exoPlayer.isPlaying && container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(currentSettings)) {
-                    startTransitionMonitor(container)
-                }
-            }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (isPromotingDeck) return
-                if (crossfadeController.isActiveOverlap) {
-                    val activeSession = crossfadeController.session
-                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                        activeSession != null &&
-                        standbyPlayer != null
-                    ) {
-                        // Outgoing auto-advanced despite pauseAtEndOfMediaItems lock (e.g., looper race).
-                        // Promote the already-playing incoming standby deck at its live position so
-                        // playback NEVER jumps back to 0:00.
-                        promoteStandbyToPrimary(container, activeSession)
-                        return
-                    }
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                } else if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                } else {
-                    crossfadeController.clearFailure()
-                }
-                streamRetryAttempts = 0
-                pendingNetworkReconnect = false
-                streamRetryJob?.cancel()
-                val songId = mediaItem?.mediaId?.toLongOrNull()
-                if (songId != null && songId > 0L) {
-                    recordRecentSessionSong(songId)
-                }
-                exoPlayer.setWakeMode(effectiveWakeMode(mediaItem))
-                val newSnapshot = mediaItem?.let { buildTrackedSnapshot(container, it) }
-                val autoOrRepeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-                container.listeningTracker.onTrackChanged(
-                    newTrack = newSnapshot,
-                    isCurrentlyPlaying = exoPlayer.isPlaying,
-                    wasAutoOrRepeatTransition = autoOrRepeat,
-                    outgoingPositionMs = lastOutgoingPositionMs
-                )
-                lastOutgoingPositionMs = 0L
-                fadePreviewController.cancel()
-                allowFadeInForCurrentTrack = true
-                applyCurrentFadeGain(container)
-                if (exoPlayer.isPlaying) {
-                    startFadeMonitor(container)
-                    startTransitionMonitor(container)
-                }
-                publishWidgetSnapshotFromService(container, forceFullUpdate = true)
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (isPromotingDeck) return
-                when (playbackState) {
-                    Player.STATE_READY -> {
-                        if (exoPlayer.isPlaying) {
-                            startTransitionMonitor(container)
-                        }
-                    }
-                    Player.STATE_ENDED -> {
-                        val activeSession = crossfadeController.session
-                        if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
-                            // Outgoing ended before fade reached 100% (e.g., Smart Silence trimmed tail
-                            // or VBR duration mismatch). Promote incoming immediately at its live position.
-                            promoteStandbyToPrimary(container, activeSession)
-                            return
-                        }
-                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                        container.listeningTracker.onPlaybackEnded(
-                            durationMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
-                        )
-                    }
-                }
-                publishWidgetSnapshotFromService(container, forceFullUpdate = false)
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                if (isPromotingDeck) return
-                val currentItem = exoPlayer.currentMediaItem
-                val currentUri = currentItem?.localConfiguration?.uri?.toString().orEmpty()
-                val remote = isRemoteStream(currentItem)
-                Log.e(
-                    "NovaMusicService",
-                    "ExoPlayer background playback error code=${error.errorCodeName}(${error.errorCode}) remote=$remote uri=$currentUri msg=${error.message}",
-                    error
-                )
-                if (remote && exoPlayer.playWhenReady && StreamingRetryPolicy.isRecoverableIoError(error.errorCode)) {
-                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    pendingReconnectPositionMs = resumePos
-                    if (streamRetryAttempts < StreamingRetryPolicy.MAX_AUTO_RETRIES) {
-                        streamRetryAttempts++
-                        val delayMs = StreamingRetryPolicy.retryDelayMs(streamRetryAttempts)
-                        pendingNetworkReconnect = true
-                        streamRetryJob?.cancel()
-                        streamRetryJob = serviceScope.launch {
-                            delay(delayMs)
-                            if (::exoPlayer.isInitialized && exoPlayer.playWhenReady && isRemoteStream(exoPlayer.currentMediaItem)) {
-                                if (!isValidatedNetworkAvailable()) {
-                                    Log.i("NovaMusicService", "Network offline; awaiting NetworkCallback to resume stream.")
-                                    return@launch
-                                }
-                                Log.i("NovaMusicService", "Retrying interrupted stream (attempt $streamRetryAttempts/${StreamingRetryPolicy.MAX_AUTO_RETRIES}) at ${pendingReconnectPositionMs}ms")
-                                exoPlayer.seekTo(pendingReconnectPositionMs)
-                                exoPlayer.prepare()
-                                exoPlayer.play()
-                            }
-                        }
-                        return
-                    } else {
-                        pendingNetworkReconnect = true
-                    }
-                }
-                publishWidgetSnapshotFromService(container, forceIsPlaying = false, forceFullUpdate = true)
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                if (isPromotingDeck) return
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    // Any user seek, Next, Previous, or queue jump cleanly cancels active crossfade.
-                    if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
-                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                    }
-                } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                    val activeSession = crossfadeController.session
-                    if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
-                        promoteStandbyToPrimary(container, activeSession)
-                        return
-                    }
-                }
-                if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) {
-                    lastOutgoingPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
-                    fadePreviewController.cancel()
-                    allowFadeInForCurrentTrack = true
-                    applyCurrentFadeGain(container)
-                } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    fadePreviewController.cancel()
-                    allowFadeInForCurrentTrack = newPosition.positionMs <= 120L
-                    applyCurrentFadeGain(container)
-                    container.listeningTracker.onSeekDiscontinuity(
-                        newPositionMs = newPosition.positionMs.coerceAtLeast(0L)
-                    )
-                }
-            }
-
-            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-                if (isPromotingDeck) return
-                if (!isApplyingModeTransition) {
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                    val derived = deriveExternalPlaybackMode(
-                        shuffleEnabled = shuffleModeEnabled,
-                        repeatMode = exoPlayer.repeatMode
-                    )
-                    if (derived != currentPlaybackMode) {
-                        hasUserChangedMode = true
-                        currentPlaybackMode = derived
-                        if (derived != PlaybackMode.SMART_SHUFFLE) {
-                            smartOriginalQueueIds = emptyList()
-                        }
-                        publishPlaybackModeToSession(derived)
-                        persistModeOnly(container)
-                    }
-                }
-            }
-
-            override fun onRepeatModeChanged(repeatMode: Int) {
-                if (isPromotingDeck) return
-                if (!isApplyingModeTransition) {
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                    val derived = deriveExternalPlaybackMode(
-                        shuffleEnabled = exoPlayer.shuffleModeEnabled,
-                        repeatMode = repeatMode
-                    )
-                    if (derived != currentPlaybackMode) {
-                        hasUserChangedMode = true
-                        currentPlaybackMode = derived
-                        if (derived != PlaybackMode.SMART_SHUFFLE) {
-                            smartOriginalQueueIds = emptyList()
-                        }
-                        publishPlaybackModeToSession(derived)
-                        persistModeOnly(container)
-                    }
-                }
-            }
-        }
+        activePlayerListener = createPrimaryPlayerListener(container)
         exoPlayer.addListener(activePlayerListener)
 
         if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET && exoPlayer.audioSessionId > 0) {
@@ -489,7 +242,9 @@ class MusicService : MediaSessionService() {
                 if (isHeadphoneDevice &&
                     currentSettings.resumeOnHeadphonesConnect &&
                     ::exoPlayer.isInitialized &&
+                    !isPromotingDeck &&
                     exoPlayer.mediaItemCount > 0 &&
+                    exoPlayer.playbackState != Player.STATE_ENDED &&
                     !exoPlayer.isPlaying
                 ) {
                     if (exoPlayer.playbackState == Player.STATE_IDLE) {
@@ -515,13 +270,27 @@ class MusicService : MediaSessionService() {
                     exoPlayer.pauseAtEndOfMediaItems = !gaplessAllowed
                 }
                 val handleFocus = settings.audioFocusBehavior != AudioFocusBehavior.IGNORE_TRANSIENT
-                exoPlayer.setAudioAttributes(sharedAudioAttributes, handleFocus)
-                exoPlayer.setWakeMode(effectiveWakeMode(exoPlayer.currentMediaItem))
+                if (lastAppliedHandleFocus != handleFocus) {
+                    exoPlayer.setAudioAttributes(sharedAudioAttributes, handleFocus)
+                    lastAppliedHandleFocus = handleFocus
+                }
+                val desiredWakeMode = effectiveWakeMode(exoPlayer.currentMediaItem)
+                if (lastAppliedWakeMode != desiredWakeMode) {
+                    exoPlayer.setWakeMode(desiredWakeMode)
+                    lastAppliedWakeMode = desiredWakeMode
+                }
 
                 val crossfadeAllowed = container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(settings)
                 if (!crossfadeAllowed) {
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
-                    stopTransitionMonitor()
+                    // Never abruptly cut off an already-playing incoming track when the user toggles
+                    // Smart Crossfade OFF in settings mid-transition; cancel standby prep immediately,
+                    // and stop scheduling new crossfades after any active overlap completes.
+                    if (crossfadeController.isActiveOverlap) {
+                        stopTransitionMonitor()
+                    } else {
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                        stopTransitionMonitor()
+                    }
                 } else {
                     crossfadeController.clearFailure()
                     if (!crossfadeController.isActiveOverlap) {
@@ -566,12 +335,15 @@ class MusicService : MediaSessionService() {
                     applyExoPlayerFlags(PlaybackMode.SHUFFLE)
                     publishPlaybackModeToSession(PlaybackMode.SHUFFLE)
                 }
+
+                applyPlaybackParametersFromEffects(container)
             }
         }
 
         serviceScope.launch {
             container.audioEffectsManager.state.collectLatest {
-                if (::exoPlayer.isInitialized && !crossfadeController.isActiveOverlap && !fadePreviewController.active) {
+                applyPlaybackParametersFromEffects(container)
+                if (::exoPlayer.isInitialized && !crossfadeController.isActiveOverlap && !fadePreviewController.active && postPromoteRampJob?.isActive != true) {
                     applyCurrentFadeGain(container)
                     if (exoPlayer.isPlaying) {
                         startFadeMonitor(container)
@@ -610,6 +382,37 @@ class MusicService : MediaSessionService() {
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
                     .build()
+            }
+
+            override fun onMediaButtonEvent(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                mediaButtonEvent: Intent
+            ): Boolean {
+                val keyEvent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                }
+                if (keyEvent?.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                    if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                        handleCentralizedNextCommand(
+                            container = container,
+                            source = NextCommandSource.BLUETOOTH_MEDIA_BUTTON
+                        )
+                    }
+                    // Consume both ACTION_DOWN and ACTION_UP so Media3 does not bypass Smart Crossfade
+                    // with a raw seekToNextMediaItem() call after Bluetooth AVRCP presses.
+                    return true
+                }
+                if (keyEvent?.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                    if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                        handleCentralizedPreviousCommand(container)
+                    }
+                    return true
+                }
+                return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
             }
 
             override fun onCustomCommand(
@@ -671,7 +474,10 @@ class MusicService : MediaSessionService() {
                     }
 
                     PlaybackSessionContract.ACTION_SMART_CROSSFADE_NEXT -> {
-                        triggerSmartCrossfadeNext(container = container, isPreview = false)
+                        handleCentralizedNextCommand(
+                            container = container,
+                            source = NextCommandSource.IN_APP
+                        )
                         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
 
@@ -748,7 +554,7 @@ class MusicService : MediaSessionService() {
             }
         }
 
-        mediaSession = MediaSession.Builder(this, exoPlayer)
+        mediaSession = MediaSession.Builder(this, wrapPlayerForMediaSession(exoPlayer, container))
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(sessionCallback)
             .build()
@@ -834,6 +640,8 @@ class MusicService : MediaSessionService() {
         stopWidgetTicker()
         stopTransitionMonitor()
         stopFadeMonitor()
+        postPromoteRampJob?.cancel()
+        postPromoteRampJob = null
         cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = false)
         if (::primaryEffectsProcessor.isInitialized) {
             container.audioEffectsManager.unregisterProcessor(primaryEffectsProcessor)
@@ -927,7 +735,7 @@ class MusicService : MediaSessionService() {
         }
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("NOVA-MUSIC-Android/1.0 (Media3)")
+            .setUserAgent("NOVA-MUSIC-Android/${BuildConfig.VERSION_NAME} (Media3)")
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
@@ -960,6 +768,7 @@ class MusicService : MediaSessionService() {
         if (preferredAudioSessionId != C.AUDIO_SESSION_ID_UNSET && preferredAudioSessionId > 0) {
             runCatching { player.setAudioSessionId(preferredAudioSessionId) }
         }
+        applyPlaybackParametersToPlayer(player, container)
         return ConfiguredDeck(player, silenceProcessor, effectsProcessor)
     }
 
@@ -967,7 +776,7 @@ class MusicService : MediaSessionService() {
         container.audioEffectsManager.resolveFadeForTrack(exoPlayer.currentMediaItem?.mediaId?.toLongOrNull())
 
     private fun applyCurrentFadeGain(container: AppContainer) {
-        if (!::exoPlayer.isInitialized || crossfadeController.isActiveOverlap || fadePreviewController.active) return
+        if (!::exoPlayer.isInitialized || crossfadeController.isActiveOverlap || fadePreviewController.active || postPromoteRampJob?.isActive == true) return
         val fadeConfig = resolveCurrentTrackFadeConfig(container)
         val durationMs = exoPlayer.duration.takeIf { it > 0L }
             ?: exoPlayer.currentMediaItem?.let { resolveSongForMediaItem(container, it).durationMs }
@@ -1000,10 +809,12 @@ class MusicService : MediaSessionService() {
                     continue
                 }
 
-                // Dual-deck crossfade takes full ownership of volume when active.
-                if (crossfadeController.isActiveOverlap) {
-                    fadePreviewController.cancel()
-                    delay(TrackFadeEngine.TICK_INTERVAL_MS * 3)
+                // Dual-deck crossfade and post-promote smooth ramp take full ownership of volume.
+                if (crossfadeController.isActiveOverlap || postPromoteRampJob?.isActive == true) {
+                    if (crossfadeController.isActiveOverlap) {
+                        fadePreviewController.cancel()
+                    }
+                    delay(TrackFadeEngine.TICK_INTERVAL_MS)
                     continue
                 }
 
@@ -1086,7 +897,9 @@ class MusicService : MediaSessionService() {
             while (isActive && ::exoPlayer.isInitialized) {
                 val settings = currentSettings
                 if (!container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(settings)) {
-                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = false)
+                    if (!crossfadeController.isActiveOverlap) {
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = false)
+                    }
                     break
                 }
                 if (!exoPlayer.isPlaying || crossfadeController.isActiveOverlap || isPromotingDeck) {
@@ -1326,15 +1139,36 @@ class MusicService : MediaSessionService() {
         val deck = standbyDeck.player
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (isPromotingDeck || crossfadeController.session?.generation != gen) return
-                if (playbackState == Player.STATE_READY) {
-                    val decodedDuration = deck.duration.takeIf { it > 0L } ?: 0L
-                    crossfadeController.markPrepared(gen, decodedDuration)
+                if (isPromotingDeck || deck !== standbyPlayer || crossfadeController.session?.generation != gen) return
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        val decodedDuration = deck.duration.takeIf { it > 0L } ?: 0L
+                        crossfadeController.markPrepared(gen, decodedDuration)
+                    }
+                    Player.STATE_ENDED -> {
+                        // Incoming track ended unexpectedly (e.g., ultra-short/empty media).
+                        if (!crossfadeController.isActiveOverlap) {
+                            crossfadeController.markPrepareFailed(gen)
+                            releaseStandbyPlayerOnly()
+                        } else if (isOutgoingEffectivelyEnded()) {
+                            val activeSession = crossfadeController.session
+                            if (activeSession != null) {
+                                promoteStandbyToPrimary(container, activeSession)
+                            }
+                        } else {
+                            Log.w(
+                                "NovaMusicService",
+                                "Standby incoming track ended early during active overlap; restoring primary playback."
+                            )
+                            crossfadeController.markPrepareFailed(gen)
+                            cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = false)
+                        }
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (isPromotingDeck || crossfadeController.session?.generation != gen) return
+                if (isPromotingDeck || deck !== standbyPlayer || crossfadeController.session?.generation != gen) return
                 Log.w(
                     "NovaMusicService",
                     "Standby crossfade deck failed for mediaId=${nextItem.mediaId}: ${error.errorCodeName}(${error.errorCode})"
@@ -1347,9 +1181,13 @@ class MusicService : MediaSessionService() {
                 crossfadeAnimJob = null
                 releaseStandbyPlayerOnly()
                 if (wasActiveOverlap) {
+                    outgoingEndedByEndOfMediaItem = false
                     restorePauseAtEndOfMediaItems()
                     if (::exoPlayer.isInitialized) {
                         exoPlayer.volume = masterVolume()
+                        if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
+                            exoPlayer.play()
+                        }
                     }
                 }
             }
@@ -1368,6 +1206,106 @@ class MusicService : MediaSessionService() {
         standbyEffectsProcessor = standbyDeck.effectsProcessor
         standbyListener = listener
         return gen
+    }
+
+    private fun isSmartCrossfadeEligibleForNext(container: AppContainer): Boolean {
+        if (!::exoPlayer.isInitialized) return false
+        if (crossfadeController.isActiveOverlap) return true
+        return exoPlayer.isPlaying &&
+            container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(currentSettings) &&
+            exoPlayer.hasNextMediaItem() &&
+            exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
+            !container.audioPlayerManager.isStopAfterCurrentTrackActive()
+    }
+
+    private fun handleCentralizedNextCommand(
+        container: AppContainer,
+        source: NextCommandSource
+    ) {
+        if (!::exoPlayer.isInitialized) return
+        val decision = nextCommandRouter.route(
+            source = source,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            crossfadeEligible = isSmartCrossfadeEligibleForNext(container)
+        )
+        when (decision) {
+            NextCommandDecision.IGNORE_DUPLICATE -> return
+            NextCommandDecision.CROSSFADE -> {
+                triggerSmartCrossfadeNext(container = container, isPreview = false)
+            }
+            NextCommandDecision.INSTANT_SKIP -> {
+                performInstantNextFallback()
+            }
+        }
+    }
+
+    private fun handleCentralizedPreviousCommand(container: AppContainer) {
+        if (!::exoPlayer.isInitialized) return
+        // Cancel any prepared/active crossfade cleanly so Previous never leaves two decks running
+        // and never triggers an unwanted crossfade backward.
+        nextCommandRouter.reset()
+        if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
+            cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+        }
+        if (exoPlayer.currentPosition > 3_500L) {
+            exoPlayer.seekTo(0L)
+        } else if (exoPlayer.hasPreviousMediaItem()) {
+            exoPlayer.seekToPreviousMediaItem()
+        } else {
+            exoPlayer.seekTo(0L)
+        }
+        publishWidgetSnapshotFromService(container, forceFullUpdate = true)
+    }
+
+    private fun wrapPlayerForMediaSession(
+        delegate: ExoPlayer,
+        container: AppContainer
+    ): Player = object : ForwardingPlayer(delegate) {
+        override fun seekToNext() {
+            handleCentralizedNextCommand(
+                container = container,
+                source = NextCommandSource.NOTIFICATION_OR_SESSION
+            )
+        }
+
+        override fun seekToNextMediaItem() {
+            handleCentralizedNextCommand(
+                container = container,
+                source = NextCommandSource.NOTIFICATION_OR_SESSION
+            )
+        }
+
+        override fun seekToPrevious() {
+            handleCentralizedPreviousCommand(container)
+        }
+
+        override fun seekToPreviousMediaItem() {
+            handleCentralizedPreviousCommand(container)
+        }
+    }
+
+    private fun applyPlaybackParametersFromEffects(container: AppContainer) {
+        if (::exoPlayer.isInitialized) {
+            applyPlaybackParametersToPlayer(exoPlayer, container)
+        }
+        standbyPlayer?.let { standby ->
+            applyPlaybackParametersToPlayer(standby, container)
+        }
+    }
+
+    private fun applyPlaybackParametersToPlayer(
+        player: ExoPlayer,
+        container: AppContainer
+    ) {
+        val fxState = container.audioEffectsManager.state.value
+        val speed = fxState.reverb.effectivePlaybackSpeed(fxState.isPremiumUnlocked)
+        val pitch = fxState.reverb.effectivePlaybackPitch(fxState.isPremiumUnlocked)
+        val current = player.playbackParameters
+        if (kotlin.math.abs(current.speed - speed) > 0.001f ||
+            kotlin.math.abs(current.pitch - pitch) > 0.001f
+        ) {
+            player.playbackParameters = PlaybackParameters(speed, pitch)
+        }
     }
 
     private fun triggerSmartCrossfadeNext(
@@ -1565,6 +1503,9 @@ class MusicService : MediaSessionService() {
 
     private fun performInstantNextFallback() {
         if (!::exoPlayer.isInitialized) return
+        if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
+            cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+        }
         if (exoPlayer.hasNextMediaItem()) {
             exoPlayer.seekToNextMediaItem()
         } else if (exoPlayer.mediaItemCount > 0) {
@@ -1574,6 +1515,341 @@ class MusicService : MediaSessionService() {
             exoPlayer.prepare()
         }
         exoPlayer.play()
+    }
+
+    private fun isOutgoingEffectivelyEnded(): Boolean {
+        if (!::exoPlayer.isInitialized) return false
+        if (outgoingEndedByEndOfMediaItem) return true
+        if (exoPlayer.playbackState == Player.STATE_ENDED) return true
+        val durationMs = exoPlayer.duration
+        if (!exoPlayer.playWhenReady && durationMs > 0L) {
+            val remainingMs = (durationMs - exoPlayer.currentPosition.coerceAtLeast(0L)).coerceAtLeast(0L)
+            if (remainingMs <= 180L) return true
+        }
+        return false
+    }
+
+    private fun createPrimaryPlayerListener(container: AppContainer): Player.Listener {
+        return object : Player.Listener {
+            private var lastOutgoingPositionMs: Long = 0L
+
+            private fun isStaleDeck(): Boolean {
+                // activePlayerListener is always attached only to the current primary exoPlayer,
+                // and detached before release; isPromotingDeck blocks mid-swap re-entrancy.
+                return isPromotingDeck || !::exoPlayer.isInitialized
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (!isStaleDeck() && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                    container.equalizerManager.attachToSession(audioSessionId)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isStaleDeck()) return
+                if (!isPlaying) {
+                    if (crossfadeController.isActiveOverlap) {
+                        val activeSession = crossfadeController.session
+                        if (activeSession != null && standbyPlayer != null && isOutgoingEffectivelyEnded()) {
+                            // CRITICAL FIX: Outgoing reached EOF while pauseAtEndOfMediaItems = true.
+                            // Promote the already-playing incoming deck immediately instead of pausing it!
+                            promoteStandbyToPrimary(container, activeSession)
+                            return
+                        }
+                        if (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                            // Outgoing is briefly buffering — do NOT pause the incoming track!
+                            return
+                        }
+                        pauseActiveCrossfade()
+                    }
+                    persistCurrentPosition(container)
+                    stopWidgetTicker()
+                    stopFadeMonitor()
+                } else {
+                    outgoingEndedByEndOfMediaItem = false
+                    streamRetryAttempts = 0
+                    pendingNetworkReconnect = false
+                    streamRetryJob?.cancel()
+                    startWidgetTicker(container)
+                    resumeActiveCrossfade(container)
+                    startTransitionMonitor(container)
+                    startFadeMonitor(container)
+                }
+                val currentSnapshot = exoPlayer.currentMediaItem?.let { item ->
+                    buildTrackedSnapshot(container, item)
+                }
+                container.listeningTracker.onIsPlayingChanged(
+                    isPlaying = isPlaying,
+                    currentTrack = currentSnapshot,
+                    currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                )
+                publishWidgetSnapshotFromService(container, forceFullUpdate = true)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (isStaleDeck()) return
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && !playWhenReady) {
+                    outgoingEndedByEndOfMediaItem = true
+                    val activeSession = crossfadeController.session
+                    if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
+                        // CRITICAL FIX: pauseAtEndOfMediaItems fires PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                        // while playbackState stays STATE_READY. Promote incoming seamlessly so audio never stops!
+                        promoteStandbyToPrimary(container, activeSession)
+                        return
+                    }
+                }
+                if (!playWhenReady) {
+                    if (crossfadeController.isActiveOverlap && isOutgoingEffectivelyEnded()) {
+                        val activeSession = crossfadeController.session
+                        if (activeSession != null && standbyPlayer != null) {
+                            promoteStandbyToPrimary(container, activeSession)
+                            return
+                        }
+                    }
+                    pendingNetworkReconnect = false
+                    streamRetryJob?.cancel()
+                    pauseActiveCrossfade()
+                } else if (crossfadeController.isActiveOverlap) {
+                    resumeActiveCrossfade(container)
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (isStaleDeck()) return
+                if (crossfadeController.hasLiveTransitionOrStandby) {
+                    val queueIds = (0 until exoPlayer.mediaItemCount).map {
+                        exoPlayer.getMediaItemAt(it).mediaId
+                    }
+                    val preferredNext = exoPlayer.nextMediaItemIndex.takeIf {
+                        it != C.INDEX_UNSET && it in queueIds.indices
+                    }
+                    when (crossfadeController.onQueueChanged(queueIds, preferredNext)) {
+                        CrossfadeQueueAction.None,
+                        is CrossfadeQueueAction.UpdateIncomingIndex,
+                        CrossfadeQueueAction.IncomingRemovedDuringActiveFade -> {
+                            // UpdateIncomingIndex is already applied inside CrossfadeController.
+                            // IncomingRemovedDuringActiveFade lets the live blend finish cleanly
+                            // while promoteStandbyToPrimary preserves remaining queued tracks.
+                        }
+                        CrossfadeQueueAction.CancelStandby -> {
+                            cancelCrossfadeAndReleaseStandby(
+                                restorePrimaryVolume = false,
+                                clearFailure = true
+                            )
+                        }
+                    }
+                }
+                if (exoPlayer.isPlaying && container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(currentSettings)) {
+                    startTransitionMonitor(container)
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isStaleDeck()) return
+                outgoingEndedByEndOfMediaItem = false
+                if (crossfadeController.isActiveOverlap) {
+                    val activeSession = crossfadeController.session
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                        activeSession != null &&
+                        standbyPlayer != null
+                    ) {
+                        // Outgoing auto-advanced despite pauseAtEndOfMediaItems lock (e.g., looper race).
+                        // Promote the already-playing incoming standby deck at its live position so
+                        // playback NEVER jumps back to 0:00.
+                        promoteStandbyToPrimary(container, activeSession)
+                        return
+                    }
+                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                } else if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
+                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                } else {
+                    crossfadeController.clearFailure()
+                }
+                streamRetryAttempts = 0
+                pendingNetworkReconnect = false
+                streamRetryJob?.cancel()
+                val songId = mediaItem?.mediaId?.toLongOrNull()
+                if (songId != null && songId > 0L) {
+                    recordRecentSessionSong(songId)
+                }
+                val nextWakeMode = effectiveWakeMode(mediaItem)
+                if (lastAppliedWakeMode != nextWakeMode) {
+                    exoPlayer.setWakeMode(nextWakeMode)
+                    lastAppliedWakeMode = nextWakeMode
+                }
+                val newSnapshot = mediaItem?.let { buildTrackedSnapshot(container, it) }
+                val autoOrRepeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                container.listeningTracker.onTrackChanged(
+                    newTrack = newSnapshot,
+                    isCurrentlyPlaying = exoPlayer.isPlaying,
+                    wasAutoOrRepeatTransition = autoOrRepeat,
+                    outgoingPositionMs = lastOutgoingPositionMs
+                )
+                lastOutgoingPositionMs = 0L
+                fadePreviewController.cancel()
+                allowFadeInForCurrentTrack = true
+                applyCurrentFadeGain(container)
+                if (exoPlayer.isPlaying) {
+                    startFadeMonitor(container)
+                    startTransitionMonitor(container)
+                }
+                publishWidgetSnapshotFromService(container, forceFullUpdate = true)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isStaleDeck()) return
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        if (exoPlayer.isPlaying) {
+                            startTransitionMonitor(container)
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        outgoingEndedByEndOfMediaItem = true
+                        val activeSession = crossfadeController.session
+                        if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
+                            // Outgoing ended before fade reached 100% (e.g., Smart Silence trimmed tail
+                            // or VBR duration mismatch). Promote incoming immediately at its live position.
+                            promoteStandbyToPrimary(container, activeSession)
+                            return
+                        }
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                        container.listeningTracker.onPlaybackEnded(
+                            durationMs = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+                        )
+                    }
+                }
+                publishWidgetSnapshotFromService(container, forceFullUpdate = false)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (isStaleDeck()) return
+                val currentItem = exoPlayer.currentMediaItem
+                val currentUri = currentItem?.localConfiguration?.uri?.toString().orEmpty()
+                val remote = isRemoteStream(currentItem)
+                Log.e(
+                    "NovaMusicService",
+                    "ExoPlayer background playback error code=${error.errorCodeName}(${error.errorCode}) remote=$remote uri=$currentUri msg=${error.message}",
+                    error
+                )
+                // If outgoing track fails during an active overlap, promote the healthy incoming deck!
+                val activeSession = crossfadeController.session
+                if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
+                    promoteStandbyToPrimary(container, activeSession)
+                    return
+                }
+                if (remote && exoPlayer.playWhenReady && StreamingRetryPolicy.isRecoverableIoError(error.errorCode)) {
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    pendingReconnectPositionMs = resumePos
+                    if (streamRetryAttempts < StreamingRetryPolicy.MAX_AUTO_RETRIES) {
+                        streamRetryAttempts++
+                        val delayMs = StreamingRetryPolicy.retryDelayMs(streamRetryAttempts)
+                        pendingNetworkReconnect = true
+                        streamRetryJob?.cancel()
+                        streamRetryJob = serviceScope.launch {
+                            delay(delayMs)
+                            if (::exoPlayer.isInitialized && exoPlayer.playWhenReady && isRemoteStream(exoPlayer.currentMediaItem)) {
+                                if (!isValidatedNetworkAvailable()) {
+                                    Log.i("NovaMusicService", "Network offline; awaiting NetworkCallback to resume stream.")
+                                    return@launch
+                                }
+                                Log.i("NovaMusicService", "Retrying interrupted stream (attempt $streamRetryAttempts/${StreamingRetryPolicy.MAX_AUTO_RETRIES}) at ${pendingReconnectPositionMs}ms")
+                                exoPlayer.seekTo(pendingReconnectPositionMs)
+                                exoPlayer.prepare()
+                                exoPlayer.play()
+                            }
+                        }
+                        return
+                    } else {
+                        pendingNetworkReconnect = true
+                    }
+                }
+                publishWidgetSnapshotFromService(container, forceIsPlaying = false, forceFullUpdate = true)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (isStaleDeck()) return
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    outgoingEndedByEndOfMediaItem = false
+                    postPromoteRampJob?.cancel()
+                    postPromoteRampJob = null
+                    // Any user seek, Next, Previous, or queue jump cleanly cancels active crossfade.
+                    if (crossfadeController.hasLiveTransitionOrStandby || standbyPlayer != null) {
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                    }
+                } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    val activeSession = crossfadeController.session
+                    if (crossfadeController.isActiveOverlap && activeSession != null && standbyPlayer != null) {
+                        promoteStandbyToPrimary(container, activeSession)
+                        return
+                    }
+                }
+                if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) {
+                    lastOutgoingPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
+                    fadePreviewController.cancel()
+                    allowFadeInForCurrentTrack = true
+                    applyCurrentFadeGain(container)
+                } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    fadePreviewController.cancel()
+                    allowFadeInForCurrentTrack = newPosition.positionMs <= 120L
+                    applyCurrentFadeGain(container)
+                    container.listeningTracker.onSeekDiscontinuity(
+                        newPositionMs = newPosition.positionMs.coerceAtLeast(0L)
+                    )
+                }
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (isStaleDeck()) return
+                if (!isApplyingModeTransition) {
+                    // Only cancel standby prep (not an already-playing overlap, whose queue snapshot
+                    // updates cleanly when promoted).
+                    if (!crossfadeController.isActiveOverlap) {
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                    }
+                    val derived = deriveExternalPlaybackMode(
+                        shuffleEnabled = shuffleModeEnabled,
+                        repeatMode = exoPlayer.repeatMode
+                    )
+                    if (derived != currentPlaybackMode) {
+                        hasUserChangedMode = true
+                        currentPlaybackMode = derived
+                        if (derived != PlaybackMode.SMART_SHUFFLE) {
+                            smartOriginalQueueIds = emptyList()
+                        }
+                        publishPlaybackModeToSession(derived)
+                        persistModeOnly(container)
+                    }
+                }
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                if (isStaleDeck()) return
+                if (!isApplyingModeTransition) {
+                    if (!crossfadeController.isActiveOverlap) {
+                        cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = true)
+                    }
+                    val derived = deriveExternalPlaybackMode(
+                        shuffleEnabled = exoPlayer.shuffleModeEnabled,
+                        repeatMode = repeatMode
+                    )
+                    if (derived != currentPlaybackMode) {
+                        hasUserChangedMode = true
+                        currentPlaybackMode = derived
+                        if (derived != PlaybackMode.SMART_SHUFFLE) {
+                            smartOriginalQueueIds = emptyList()
+                        }
+                        publishPlaybackModeToSession(derived)
+                        persistModeOnly(container)
+                    }
+                }
+            }
+        }
     }
 
     private fun beginEqualPowerCrossfade(
@@ -1591,7 +1867,11 @@ class MusicService : MediaSessionService() {
         ) ?: return
 
         // Smart Crossfade takes exclusive ownership over volume (never fights Track Fade or Preview).
+        outgoingEndedByEndOfMediaItem = false
         fadePreviewController.cancel()
+        stopFadeMonitor()
+        postPromoteRampJob?.cancel()
+        postPromoteRampJob = null
         crossfadeAnimJob?.cancel()
         pendingManualCrossfadeJob?.cancel()
         pendingManualCrossfadeJob = null
@@ -1606,6 +1886,7 @@ class MusicService : MediaSessionService() {
 
         // Guarantee incoming starts playing from position 0 EXACTLY ONCE per transition generation.
         if (crossfadeController.consumeIncomingStart(startedSession.generation)) {
+            incoming.playWhenReady = true
             incoming.play()
         }
 
@@ -1624,14 +1905,32 @@ class MusicService : MediaSessionService() {
                     cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = false)
                     return@launch
                 }
+                val outgoingEnded = isOutgoingEffectivelyEnded()
+                val outgoingPlayingOrBuffering = exoPlayer.isPlaying ||
+                    (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
                 val tickResult = crossfadeController.tick(
                     generation = generation,
                     nowRealtimeMs = SystemClock.elapsedRealtime(),
-                    outgoingIsPlaying = exoPlayer.isPlaying,
+                    outgoingIsPlaying = outgoingPlayingOrBuffering,
                     incomingIsBuffering = incoming.playbackState == Player.STATE_BUFFERING,
-                    outgoingEnded = exoPlayer.playbackState == Player.STATE_ENDED,
+                    outgoingEnded = outgoingEnded,
                     masterVolume = masterVolume()
                 ) ?: return@launch
+
+                // Safety net: if an online incoming stream stalls in BUFFERING too long,
+                // cancel gracefully and restore primary audio so playback never hangs in silence.
+                if (tickResult.isWaitingForBuffer && tickResult.bufferStallElapsedMs >= incomingBufferStallTimeoutMs) {
+                    Log.w(
+                        "NovaMusicService",
+                        "Incoming crossfade stream stalled for ${tickResult.bufferStallElapsedMs}ms; falling back safely."
+                    )
+                    crossfadeController.markPrepareFailed(generation)
+                    cancelCrossfadeAndReleaseStandby(restorePrimaryVolume = true, clearFailure = false)
+                    if (::exoPlayer.isInitialized && !exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
+                        exoPlayer.play()
+                    }
+                    return@launch
+                }
 
                 exoPlayer.volume = tickResult.gains.outgoing
                 incoming.volume = tickResult.gains.incoming
@@ -1648,6 +1947,7 @@ class MusicService : MediaSessionService() {
 
     private fun pauseActiveCrossfade() {
         if (!crossfadeController.isActiveOverlap) return
+        if (isOutgoingEffectivelyEnded()) return
         crossfadeController.pause(SystemClock.elapsedRealtime())
         standbyPlayer?.pause()
     }
@@ -1661,6 +1961,7 @@ class MusicService : MediaSessionService() {
         }
         val resumed = crossfadeController.resume(SystemClock.elapsedRealtime()) ?: return
         // Never restart incoming from 0 on resume — play() continues from its paused position.
+        incoming.playWhenReady = true
         incoming.play()
         if (crossfadeAnimJob?.isActive != true) {
             runCrossfadeLoop(container, resumed.generation)
@@ -1671,11 +1972,14 @@ class MusicService : MediaSessionService() {
         restorePrimaryVolume: Boolean,
         clearFailure: Boolean = false
     ) {
+        outgoingEndedByEndOfMediaItem = false
         crossfadeController.cancel(clearFailure = clearFailure)
         pendingManualCrossfadeJob?.cancel()
         pendingManualCrossfadeJob = null
         crossfadeAnimJob?.cancel()
         crossfadeAnimJob = null
+        postPromoteRampJob?.cancel()
+        postPromoteRampJob = null
         releaseStandbyPlayerOnly()
         restorePauseAtEndOfMediaItems()
         if (restorePrimaryVolume && ::exoPlayer.isInitialized) {
@@ -1737,6 +2041,14 @@ class MusicService : MediaSessionService() {
 
         isPromotingDeck = true
         try {
+            val wasEndedAtEndOfMediaItem = outgoingEndedByEndOfMediaItem
+            outgoingEndedByEndOfMediaItem = false
+            val shouldKeepPlaying = claimed.pauseReason != CrossfadeSession.PauseReason.USER_PAUSED ||
+                wasEndedAtEndOfMediaItem ||
+                incoming.playWhenReady ||
+                oldPlayer.playWhenReady
+            val promotedProgress = claimed.lastProgress
+            val currentIncomingVol = incoming.volume.coerceIn(0f, masterVolume())
             val outgoingPositionMs = oldPlayer.currentPosition.coerceAtLeast(0L)
             val oldCurrentIndex = oldPlayer.currentMediaItemIndex
             val prevShuffle = oldPlayer.shuffleModeEnabled
@@ -1769,6 +2081,8 @@ class MusicService : MediaSessionService() {
             crossfadeAnimJob = null
             pendingManualCrossfadeJob?.cancel()
             pendingManualCrossfadeJob = null
+            postPromoteRampJob?.cancel()
+            postPromoteRampJob = null
             standbyPlayer = null
             standbySilenceProcessor = null
             standbyEffectsProcessor = null
@@ -1793,10 +2107,17 @@ class MusicService : MediaSessionService() {
             val targetPauseAtEnd = savedPauseAtEndOfMediaItems ?: !gaplessAllowed
             savedPauseAtEndOfMediaItems = null
             val handleFocus = currentSettings.audioFocusBehavior != AudioFocusBehavior.IGNORE_TRANSIENT
+            val targetWakeMode = effectiveWakeMode(incoming.currentMediaItem)
             incoming.setAudioAttributes(sharedAudioAttributes, handleFocus)
-            incoming.setWakeMode(effectiveWakeMode(incoming.currentMediaItem))
+            incoming.setWakeMode(targetWakeMode)
+            lastAppliedHandleFocus = handleFocus
+            lastAppliedWakeMode = targetWakeMode
             incoming.pauseAtEndOfMediaItems = targetPauseAtEnd
-            incoming.volume = masterVolume()
+
+            val targetVol = masterVolume()
+            val needsSmoothRamp = shouldKeepPlaying && promotedProgress < 0.94f && currentIncomingVol < targetVol - 0.04f
+            incoming.volume = if (needsSmoothRamp) currentIncomingVol else targetVol
+
             container.audioOutputManager.preferredAudioDeviceInfo.value?.let { preferred ->
                 incoming.setPreferredAudioDevice(preferred)
             }
@@ -1810,11 +2131,21 @@ class MusicService : MediaSessionService() {
             }
 
             // Restore the queue around the live playing item at index 0 with zero audio glitch.
-            if (beforeItems.isNotEmpty()) {
-                incoming.addMediaItems(0, beforeItems)
+            if (incoming.mediaItemCount >= 1) {
+                runCatching {
+                    if (beforeItems.isNotEmpty()) {
+                        incoming.addMediaItems(0, beforeItems)
+                    }
+                    if (afterItems.isNotEmpty()) {
+                        incoming.addMediaItems(beforeItems.size + 1, afterItems)
+                    }
+                }
             }
-            if (afterItems.isNotEmpty()) {
-                incoming.addMediaItems(beforeItems.size + 1, afterItems)
+
+            // Ensure incoming deck continues playing seamlessly after focus transfer — NEVER paused!
+            if (shouldKeepPlaying) {
+                incoming.playWhenReady = true
+                incoming.play()
             }
 
             incoming.addListener(activePlayerListener)
@@ -1824,8 +2155,12 @@ class MusicService : MediaSessionService() {
             container.audioEffectsManager.markPrimaryProcessor(incomingEffectsProcessor)
             container.audioEffectsManager.unregisterProcessor(oldEffectsProcessor)
 
-            // Atomic MediaSession swap keeps notifications, lock screen, widgets & UI connected.
-            mediaSession?.setPlayer(incoming)
+            // Keep Slowed+Reverb PlaybackParameters matched on the promoted deck.
+            applyPlaybackParametersToPlayer(incoming, container)
+
+            // Atomic MediaSession swap keeps notifications, lock screen, widgets & UI connected,
+            // wrapped so Bluetooth/notification Next & Previous stay routed centrally.
+            mediaSession?.setPlayer(wrapPlayerForMediaSession(incoming, container))
 
             // Release old outgoing deck safely now that session ownership has transferred.
             runCatching {
@@ -1839,6 +2174,11 @@ class MusicService : MediaSessionService() {
                 container.equalizerManager.attachToSession(newSessionId)
             }
 
+            // Smooth quick ramp if outgoing ended before crossfade reached 100%, avoiding a sudden volume jump.
+            if (needsSmoothRamp) {
+                startPostPromoteVolumeRamp(incoming, currentIncomingVol, targetVol)
+            }
+
             // Incoming track already faded in via Smart Crossfade — prevent double Fade In dip.
             allowFadeInForCurrentTrack = false
             val newItem = incoming.currentMediaItem
@@ -1849,7 +2189,7 @@ class MusicService : MediaSessionService() {
             val newSnapshot = newItem?.let { buildTrackedSnapshot(container, it) }
             container.listeningTracker.onTrackChanged(
                 newTrack = newSnapshot,
-                isCurrentlyPlaying = incoming.isPlaying,
+                isCurrentlyPlaying = incoming.isPlaying || shouldKeepPlaying,
                 wasAutoOrRepeatTransition = !claimed.isManualTrigger,
                 outgoingPositionMs = outgoingPositionMs
             )
@@ -1861,8 +2201,28 @@ class MusicService : MediaSessionService() {
         }
         startTransitionMonitor(container)
         // Restart per-track Fade Out monitor for the promoted track (Fade In stays suppressed).
-        if (exoPlayer.isPlaying) {
+        if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
             startFadeMonitor(container)
+        }
+    }
+
+    private fun startPostPromoteVolumeRamp(
+        player: ExoPlayer,
+        startVolume: Float,
+        targetVolume: Float,
+        durationMs: Long = 160L
+    ) {
+        postPromoteRampJob?.cancel()
+        postPromoteRampJob = serviceScope.launch {
+            val startAt = SystemClock.elapsedRealtime()
+            while (isActive && ::exoPlayer.isInitialized && exoPlayer === player && !crossfadeController.isActiveOverlap) {
+                val elapsed = (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
+                val t = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                val eased = t * t * (3f - 2f * t)
+                player.volume = (startVolume + (targetVolume - startVolume) * eased).coerceIn(0f, 1f)
+                if (t >= 1f) break
+                delay(16L)
+            }
         }
     }
 
@@ -2270,26 +2630,14 @@ class MusicService : MediaSessionService() {
             }
 
             PlaybackSessionContract.ACTION_WIDGET_NEXT -> {
-                if (exoPlayer.isPlaying &&
-                    container.premiumFeatureManager.effectiveSmartCrossfadeEnabled(currentSettings) &&
-                    exoPlayer.hasNextMediaItem() &&
-                    exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
-                    !container.audioPlayerManager.isStopAfterCurrentTrackActive()
-                ) {
-                    triggerSmartCrossfadeNext(container = container, isPreview = false)
-                } else {
-                    performInstantNextFallback()
-                }
+                handleCentralizedNextCommand(
+                    container = container,
+                    source = NextCommandSource.WIDGET
+                )
             }
 
             PlaybackSessionContract.ACTION_WIDGET_PREVIOUS -> {
-                if (exoPlayer.currentPosition > 3_500L) {
-                    exoPlayer.seekTo(0L)
-                } else if (exoPlayer.hasPreviousMediaItem()) {
-                    exoPlayer.seekToPreviousMediaItem()
-                } else {
-                    exoPlayer.seekTo(0L)
-                }
+                handleCentralizedPreviousCommand(container)
             }
         }
         publishWidgetSnapshotFromService(container, forceFullUpdate = true)

@@ -210,9 +210,12 @@ class AudioOutputManager(context: Context) {
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     }
                     val level = intent.getIntExtra(EXTRA_BATTERY_LEVEL, -1)
-                    if (device != null && level in 0..100) {
-                        batteryByAddress[device.address] = level
-                        refreshDevices(emitEvents = false)
+                    if (device != null && level in 0..100 && PermissionHelper.hasBluetoothConnectPermission(appContext)) {
+                        val address = runCatching { device.address }.getOrNull()
+                        if (!address.isNullOrBlank()) {
+                            batteryByAddress[address] = level
+                            refreshDevices(emitEvents = false)
+                        }
                     }
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
@@ -269,6 +272,8 @@ class AudioOutputManager(context: Context) {
     fun stop() {
         if (!isStarted) return
         isStarted = false
+        bannerDismissJob?.cancel()
+        bannerDismissJob = null
         runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         runCatching { appContext.unregisterReceiver(systemReceiver) }
         unregisterMediaRouter2CallbackIfSupported()

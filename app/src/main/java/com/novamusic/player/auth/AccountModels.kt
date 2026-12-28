@@ -98,34 +98,8 @@ data class SubscriptionEntitlement(
             isPermanent &&
             status.lowercase() == STATUS_ACTIVE
 
-    val isPayPalPro: Boolean
-        get() = isServerVerified &&
-            tier == SubscriptionTier.PRO &&
-            source.lowercase() == SOURCE_PAYPAL_SERVER
-
-    val isPlayBillingPro: Boolean
-        get() = isServerVerified &&
-            tier == SubscriptionTier.PRO &&
-            source.lowercase() == SOURCE_PLAY_BILLING_SERVER
-
     val isPermanentPro: Boolean
         get() = isFounderPro || isLifetimeAdminGrant || isPermanentManualGrant
-
-    val sourceDisplayLabel: String
-        get() = when {
-            isFounderPro -> "Founder PRO (Permanent)"
-            isPermanentManualGrant -> "Manual Grant (Permanent)"
-            isLifetimeAdminGrant -> "Admin Grant (Lifetime)"
-            isAdminGranted && tier == SubscriptionTier.PRO -> "Admin Grant (Temporary)"
-            isPayPalPro -> "PayPal Subscription"
-            isPlayBillingPro -> if (accessType?.lowercase() == ACCESS_TYPE_LIFETIME || isPermanent) {
-                "Google Play (Lifetime)"
-            } else {
-                "Google Play Subscription"
-            }
-            tier == SubscriptionTier.PRO -> "Studio PRO"
-            else -> "Free Plan"
-        }
 
     fun isActivePremium(signedInUid: String?, nowEpochMs: Long): Boolean =
         EntitlementVerifier.verifyForUser(signedInUid, this, nowEpochMs)
@@ -515,53 +489,6 @@ object EntitlementVerifier {
     }
 
     /**
-     * Evaluates the safe entitlement & verification state when Firestore/backend verification fails.
-     *
-     * Guarantees:
-     * - Never downgrades a valid previously verified active PRO entitlement for the SAME UID
-     *   during transient network, timeout, or server unavailability errors.
-     * - Always fails closed on `PERMISSION_DENIED`, `UNAUTHENTICATED`, UID mismatch, or expired PRO.
-     * - Never labels a failed check as verified FREE.
-     */
-    fun resolveServerFetchFailure(
-        signedInUid: String?,
-        previousEntitlement: SubscriptionEntitlement?,
-        errorCode: String?,
-        errorMessage: String?,
-        nowEpochMs: Long
-    ): Pair<SubscriptionEntitlement, EntitlementVerificationState> {
-        val status = EntitlementErrorMapper.classifyStatus(errorCode, errorMessage)
-        val isAuthOrPermissionError = status == EntitlementVerificationStatus.ERROR_PERMISSION_DENIED ||
-            status == EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
-        val canPreservePrevious = !signedInUid.isNullOrBlank() &&
-            !isAuthOrPermissionError &&
-            previousEntitlement != null &&
-            previousEntitlement.uid == signedInUid &&
-            verifyForUser(signedInUid, previousEntitlement, nowEpochMs)
-
-        if (canPreservePrevious) {
-            val baseMsg = EntitlementErrorMapper.mapMessage(status, errorMessage)
-            val kept = EntitlementVerificationState(
-                status = status,
-                message = "$baseMsg Keeping previously verified ${previousEntitlement!!.sourceDisplayLabel}.",
-                errorCode = errorCode,
-                lastCheckedEpochMs = nowEpochMs,
-                preservingPreviousPro = true
-            )
-            return previousEntitlement to kept
-        }
-
-        val failedState = EntitlementVerificationState(
-            status = status,
-            message = EntitlementErrorMapper.mapMessage(status, errorMessage),
-            errorCode = errorCode,
-            lastCheckedEpochMs = nowEpochMs,
-            preservingPreviousPro = false
-        )
-        return SubscriptionEntitlement.FREE to failedState
-    }
-
-    /**
      * Enforces immediate entitlement reset whenever Firebase UID changes (sign-out or account switch).
      */
     fun shouldResetOnAccountChange(previousUid: String?, nextUid: String?): Boolean =
@@ -675,81 +602,15 @@ object AuthErrorMapper {
 
 enum class EntitlementVerificationStatus {
     IDLE,
-    VERIFYING,
+    LOADING,
     VERIFIED_PRO,
     VERIFIED_FREE,
     ERROR_OFFLINE,
-    ERROR_PERMISSION_DENIED,
-    ERROR_UNAUTHENTICATED,
-    ERROR_SERVER,
-    NOT_CONFIGURED
-}
-
-data class EntitlementVerificationState(
-    val status: EntitlementVerificationStatus = EntitlementVerificationStatus.IDLE,
-    val message: String? = null,
-    val errorCode: String? = null,
-    val httpCode: Int? = null,
-    val lastCheckedEpochMs: Long = 0L,
-    val preservingPreviousPro: Boolean = false
-) {
-    val isVerifying: Boolean
-        get() = status == EntitlementVerificationStatus.VERIFYING
-
-    val isVerifiedFree: Boolean
-        get() = status == EntitlementVerificationStatus.VERIFIED_FREE
+    ERROR_PERMISSION,
+    ERROR_SERVER;
 
     val isError: Boolean
-        get() = status == EntitlementVerificationStatus.ERROR_OFFLINE ||
-            status == EntitlementVerificationStatus.ERROR_PERMISSION_DENIED ||
-            status == EntitlementVerificationStatus.ERROR_UNAUTHENTICATED ||
-            status == EntitlementVerificationStatus.ERROR_SERVER ||
-            status == EntitlementVerificationStatus.NOT_CONFIGURED
-}
-
-/**
- * Classifies Firestore and backend entitlement verification failures into distinct,
- * honest, credential-free user-facing states without masking permission denials as offline errors.
- */
-object EntitlementErrorMapper {
-    const val OFFLINE_MESSAGE = "Network unavailable while checking Studio PRO."
-    const val PERMISSION_DENIED_MESSAGE = "Subscription read was denied by Firestore security rules. Deploy updated firestore.rules for nova-broadcast."
-    const val UNAUTHENTICATED_MESSAGE = "Your Google session needs to be refreshed. Sign in again to verify Studio PRO."
-    const val SERVER_ERROR_MESSAGE = "Could not verify Studio PRO with the server right now."
-    const val NOT_CONFIGURED_MESSAGE = "Cloud verification is not configured in this build."
-
-    fun classifyStatus(errorCode: String?, rawMessage: String?): EntitlementVerificationStatus {
-        val code = errorCode?.uppercase().orEmpty()
-        val msg = rawMessage?.lowercase().orEmpty()
-        return when {
-            code.contains("PERMISSION_DENIED") || msg.contains("permission_denied") || msg.contains("missing or insufficient permissions") ->
-                EntitlementVerificationStatus.ERROR_PERMISSION_DENIED
-            code.contains("UNAUTHENTICATED") || msg.contains("unauthenticated") || msg.contains("invalid_token") || msg.contains("invalid user token") ->
-                EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
-            code.contains("NETWORK") ||
-                code.contains("UNKNOWNHOST") ||
-                code.contains("CONNECTEXCEPTION") ||
-                code.contains("SOCKETTIMEOUT") ||
-                msg.contains("unable to resolve host") ||
-                msg.contains("network") ||
-                msg.contains("offline") ||
-                msg.contains("failed to connect") ||
-                msg.contains("timeout") ||
-                msg.contains("deadline_exceeded") ||
-                msg.contains("unavailable") ->
-                EntitlementVerificationStatus.ERROR_OFFLINE
-            else -> EntitlementVerificationStatus.ERROR_SERVER
-        }
-    }
-
-    fun mapMessage(status: EntitlementVerificationStatus, rawMessage: String? = null): String = when (status) {
-        EntitlementVerificationStatus.ERROR_PERMISSION_DENIED -> PERMISSION_DENIED_MESSAGE
-        EntitlementVerificationStatus.ERROR_UNAUTHENTICATED -> UNAUTHENTICATED_MESSAGE
-        EntitlementVerificationStatus.ERROR_OFFLINE -> OFFLINE_MESSAGE
-        EntitlementVerificationStatus.NOT_CONFIGURED -> NOT_CONFIGURED_MESSAGE
-        EntitlementVerificationStatus.ERROR_SERVER -> SERVER_ERROR_MESSAGE
-        else -> rawMessage?.takeIf { it.isNotBlank() }.orEmpty()
-    }
+        get() = this == ERROR_OFFLINE || this == ERROR_PERMISSION || this == ERROR_SERVER
 }
 
 data class AuthUiState(
@@ -762,7 +623,8 @@ data class AuthUiState(
     val userProfile: AccountProfile? = null,
     val hasCustomPhoto: Boolean = false,
     val entitlement: SubscriptionEntitlement = SubscriptionEntitlement.FREE,
-    val verificationState: EntitlementVerificationState = EntitlementVerificationState(),
+    val verificationStatus: EntitlementVerificationStatus = EntitlementVerificationStatus.IDLE,
+    val verificationMessage: String? = null,
     val syncState: CloudSyncState = CloudSyncState(),
     val errorMessage: String? = null,
     val infoMessage: String? = null
