@@ -101,6 +101,38 @@ data class SubscriptionEntitlement(
     val isPermanentPro: Boolean
         get() = isFounderPro || isLifetimeAdminGrant || isPermanentManualGrant
 
+    val isPayPalPro: Boolean
+        get() = tier == SubscriptionTier.PRO &&
+            isServerVerified &&
+            source.lowercase() == SOURCE_PAYPAL_SERVER &&
+            status.lowercase() in EntitlementVerifier.ACTIVE_STATUSES
+
+    val isPlayBillingPro: Boolean
+        get() = tier == SubscriptionTier.PRO &&
+            isServerVerified &&
+            source.lowercase() == SOURCE_PLAY_BILLING_SERVER &&
+            status.lowercase() in EntitlementVerifier.ACTIVE_STATUSES
+
+    val sourceDisplayLabel: String
+        get() = when {
+            isFounderPro -> "Founder PRO (Permanent)"
+            isPermanentManualGrant -> "Manual Grant (Permanent)"
+            isLifetimeAdminGrant -> "Admin Grant (Lifetime)"
+            isAdminGranted && tier == SubscriptionTier.PRO -> "Admin Grant (Temporary)"
+            tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_MANUAL ->
+                "Manual Grant (Temporary)"
+            isPayPalPro -> "PayPal Subscription"
+            isPlayBillingPro -> if (accessType?.lowercase() == ACCESS_TYPE_LIFETIME) {
+                "Google Play (Lifetime)"
+            } else {
+                "Google Play Subscription"
+            }
+            tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_STRIPE_SERVER ->
+                "Stripe Subscription"
+            tier == SubscriptionTier.PRO -> "Studio PRO"
+            else -> "Free Plan"
+        }
+
     fun isActivePremium(signedInUid: String?, nowEpochMs: Long): Boolean =
         EntitlementVerifier.verifyForUser(signedInUid, this, nowEpochMs)
 
@@ -155,7 +187,7 @@ data class SubscriptionEntitlement(
  * grant permanent Studio PRO access regardless of expiration timestamps.
  */
 object EntitlementVerifier {
-    private val ACTIVE_STATUSES = setOf(
+    internal val ACTIVE_STATUSES = setOf(
         SubscriptionEntitlement.STATUS_ACTIVE,
         SubscriptionEntitlement.STATUS_TRIALING,
         SubscriptionEntitlement.STATUS_GRACE,
@@ -489,6 +521,41 @@ object EntitlementVerifier {
     }
 
     /**
+     * Classifies a server entitlement fetch failure without ever downgrading a valid
+     * same-UID PRO entitlement on transient offline/server errors. Security/auth failures
+     * (permission denied, unauthenticated) and UID mismatches always fail closed.
+     */
+    fun resolveServerFetchFailure(
+        signedInUid: String?,
+        previousEntitlement: SubscriptionEntitlement?,
+        errorCode: String?,
+        errorMessage: String?,
+        nowEpochMs: Long
+    ): Pair<SubscriptionEntitlement, EntitlementVerificationState> {
+        val status = EntitlementErrorMapper.classifyStatus(errorCode, errorMessage)
+        val isTransient = status == EntitlementVerificationStatus.ERROR_OFFLINE ||
+            status == EntitlementVerificationStatus.ERROR_SERVER
+        if (isTransient &&
+            !signedInUid.isNullOrBlank() &&
+            previousEntitlement != null &&
+            verifyForUser(signedInUid, previousEntitlement, nowEpochMs)
+        ) {
+            return previousEntitlement to EntitlementVerificationState(
+                status = status,
+                message = EntitlementErrorMapper.PRESERVED_PRO_MESSAGE,
+                preservingPreviousPro = true,
+                isVerifiedFree = false
+            )
+        }
+        return SubscriptionEntitlement.FREE to EntitlementVerificationState(
+            status = status,
+            message = EntitlementErrorMapper.messageForStatus(status),
+            preservingPreviousPro = false,
+            isVerifiedFree = false
+        )
+    }
+
+    /**
      * Enforces immediate entitlement reset whenever Firebase UID changes (sign-out or account switch).
      */
     fun shouldResetOnAccountChange(previousUid: String?, nextUid: String?): Boolean =
@@ -607,10 +674,67 @@ enum class EntitlementVerificationStatus {
     VERIFIED_FREE,
     ERROR_OFFLINE,
     ERROR_PERMISSION,
+    ERROR_PERMISSION_DENIED,
+    ERROR_UNAUTHENTICATED,
     ERROR_SERVER;
 
     val isError: Boolean
-        get() = this == ERROR_OFFLINE || this == ERROR_PERMISSION || this == ERROR_SERVER
+        get() = this == ERROR_OFFLINE ||
+            this == ERROR_PERMISSION ||
+            this == ERROR_PERMISSION_DENIED ||
+            this == ERROR_UNAUTHENTICATED ||
+            this == ERROR_SERVER
+}
+
+data class EntitlementVerificationState(
+    val status: EntitlementVerificationStatus = EntitlementVerificationStatus.IDLE,
+    val message: String? = null,
+    val preservingPreviousPro: Boolean = false,
+    val isVerifiedFree: Boolean = false
+)
+
+object EntitlementErrorMapper {
+    const val PERMISSION_DENIED_MESSAGE =
+        "Permission denied while reading subscription status from Firestore. Ensure the latest Firestore security rules are deployed."
+    const val UNAUTHENTICATED_MESSAGE =
+        "Your sign-in session expired. Sign in with Google again to verify your Studio PRO membership."
+    const val OFFLINE_MESSAGE =
+        "You appear to be offline. Connect to the internet to verify your Studio PRO membership."
+    const val SERVER_ERROR_MESSAGE =
+        "Could not reach subscription server. Your plan could not be verified right now — tap Restore Purchases to retry."
+    const val PRESERVED_PRO_MESSAGE =
+        "Subscription server temporarily unavailable. Keeping your previously verified Studio PRO access."
+
+    fun classifyStatus(errorCode: String?, rawMessage: String?): EntitlementVerificationStatus {
+        val code = errorCode?.uppercase().orEmpty()
+        val msg = rawMessage?.lowercase().orEmpty()
+        return when {
+            code.contains("PERMISSION_DENIED") ||
+                msg.contains("permission_denied") ||
+                msg.contains("missing or insufficient permissions") ->
+                EntitlementVerificationStatus.ERROR_PERMISSION_DENIED
+            code.contains("UNAUTHENTICATED") ||
+                msg.contains("unauthenticated") ||
+                msg.contains("invalid authentication credentials") ->
+                EntitlementVerificationStatus.ERROR_UNAUTHENTICATED
+            code.contains("UNAVAILABLE") ||
+                code.contains("NETWORK") ||
+                msg.contains("unavailable") ||
+                msg.contains("unable to resolve host") ||
+                msg.contains("offline") ||
+                msg.contains("timeout") ->
+                EntitlementVerificationStatus.ERROR_OFFLINE
+            else -> EntitlementVerificationStatus.ERROR_SERVER
+        }
+    }
+
+    fun messageForStatus(status: EntitlementVerificationStatus): String = when (status) {
+        EntitlementVerificationStatus.ERROR_PERMISSION,
+        EntitlementVerificationStatus.ERROR_PERMISSION_DENIED -> PERMISSION_DENIED_MESSAGE
+        EntitlementVerificationStatus.ERROR_UNAUTHENTICATED -> UNAUTHENTICATED_MESSAGE
+        EntitlementVerificationStatus.ERROR_OFFLINE -> OFFLINE_MESSAGE
+        else -> SERVER_ERROR_MESSAGE
+    }
 }
 
 data class AuthUiState(

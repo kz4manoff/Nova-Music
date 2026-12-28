@@ -866,7 +866,7 @@ private fun ReverbProCard(
                     Text(
                         text = "Applies in real time without modifying your original audio file.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary.copy(alpha = 0.85f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                     )
                 }
 

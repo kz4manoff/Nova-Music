@@ -673,7 +673,7 @@ class AccountSecurityTest {
     fun entitlementVerificationStatusDistinguishesLoadingFreeAndTransientErrors() {
         val defaultUi = AuthUiState()
         assertEquals(EntitlementVerificationStatus.IDLE, defaultUi.verificationStatus)
-        assertEquals("", defaultUi.verificationMessage)
+        assertEquals(null, defaultUi.verificationMessage)
 
         val offlineUi = AuthUiState(
             verificationStatus = EntitlementVerificationStatus.ERROR_OFFLINE,
