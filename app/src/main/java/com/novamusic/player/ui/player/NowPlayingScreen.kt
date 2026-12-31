@@ -80,12 +80,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +116,7 @@ import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioOutputDevice
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.Song
+import com.novamusic.player.data.youtube.MusicVideoBackgroundState
 import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.ui.components.AddToPlaylistDialog
 import com.novamusic.player.ui.components.AnimatedEqualizerBars
@@ -172,6 +175,8 @@ fun NowPlayingScreen(
     val trackInfoDialog by viewModel.trackInfoDialog.collectAsStateWithLifecycle()
     val isEqEnabled by viewModel.isEqualizerEnabled.collectAsStateWithLifecycle()
     val audioRoutingState by viewModel.audioRoutingState.collectAsStateWithLifecycle()
+    val autoMusicVideoBackground by viewModel.autoMusicVideoBackground.collectAsStateWithLifecycle()
+    val officialVideoState by viewModel.officialVideoBackgroundState.collectAsStateWithLifecycle()
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showOutputSheet by remember { mutableStateOf(false) }
@@ -270,6 +275,34 @@ fun NowPlayingScreen(
             isPlaying = playerState.isPlaying,
             intensity = (1.32f * blurScale).coerceIn(0.30f, 1.85f)
         )
+
+        // Automatic Official Music Video background (YouTube IFrame API, muted, Crop/Cover).
+        // Renders behind all controls and falls back transparently to album cover on no match/error.
+        val activeOfficialVideoMatch = (officialVideoState as? MusicVideoBackgroundState.Matched)?.match
+        if (autoMusicVideoBackground && !reducedMotion && song != null && activeOfficialVideoMatch != null) {
+            key(song.id, activeOfficialVideoMatch.videoId) {
+                YouTubeBackgroundPlayer(
+                    videoId = activeOfficialVideoMatch.videoId,
+                    isPlaying = playerState.isPlaying,
+                    onEmbedError = { failedVideoId, code ->
+                        viewModel.onOfficialVideoEmbedFailed(song, failedVideoId, code)
+                    }
+                )
+            }
+            val scrimColor = if (novaColors.isLight) Color(0xFFF6F6F8) else Color(0xFF050507)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to scrimColor.copy(alpha = if (novaColors.isLight) 0.72f else 0.62f),
+                            0.32f to scrimColor.copy(alpha = if (novaColors.isLight) 0.48f else 0.34f),
+                            0.62f to scrimColor.copy(alpha = if (novaColors.isLight) 0.58f else 0.44f),
+                            1.0f to scrimColor.copy(alpha = if (novaColors.isLight) 0.88f else 0.82f)
+                        )
+                    )
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -557,10 +590,12 @@ fun NowPlayingScreen(
     if (showOptionsMenu) {
         val currentTrackKey = song?.let { VideoArtworkStore.buildTrackKey(it.id, it.externalId) }
         val videoStoreVersion by VideoArtworkStore.version.collectAsStateWithLifecycle()
-        val hasVideoBg = remember(currentTrackKey, song?.videoArtworkUrl, videoStoreVersion) {
+        val hasCustomVideoBg = remember(currentTrackKey, song?.videoArtworkUrl, videoStoreVersion) {
             val stored = currentTrackKey?.let { VideoArtworkStore.getUrlForTrack(context, it) }
             VideoArtworkStore.resolveValidUrl(song?.videoArtworkUrl, stored) != null
         }
+        val hasAutoVideoBg = autoMusicVideoBackground && officialVideoState is MusicVideoBackgroundState.Matched
+        val hasVideoBg = hasCustomVideoBg || hasAutoVideoBg
         PlayerOptionsBottomSheet(
             song = song,
             audioInfo = currentAudioInfo,
@@ -594,6 +629,9 @@ fun NowPlayingScreen(
     if (showVideoDialog && song != null) {
         VideoBackgroundDialog(
             song = song,
+            autoMusicVideoEnabled = autoMusicVideoBackground,
+            officialVideoState = officialVideoState,
+            onToggleAutoMusicVideo = viewModel::setAutoMusicVideoBackground,
             onDismiss = { showVideoDialog = false }
         )
     }
@@ -1602,6 +1640,9 @@ private fun NovaProQuickAccessButton(
 @Composable
 private fun VideoBackgroundDialog(
     song: Song,
+    autoMusicVideoEnabled: Boolean,
+    officialVideoState: MusicVideoBackgroundState,
+    onToggleAutoMusicVideo: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1614,6 +1655,21 @@ private fun VideoBackgroundDialog(
     }
     var urlInput by remember(trackKey) { mutableStateOf(initialUrl) }
     var errorMessage by remember(trackKey) { mutableStateOf<String?>(null) }
+
+    val statusText = remember(autoMusicVideoEnabled, officialVideoState) {
+        when {
+            !autoMusicVideoEnabled -> "Off — showing album artwork background."
+            officialVideoState is MusicVideoBackgroundState.Searching -> "Searching YouTube for official music video…"
+            officialVideoState is MusicVideoBackgroundState.Matched -> {
+                val match = officialVideoState.match
+                val cacheTag = if (officialVideoState.fromCache) " • cached" else ""
+                "Matched: ${match.title} (${match.channelTitle})$cacheTag"
+            }
+            officialVideoState is MusicVideoBackgroundState.NoMatch -> "No verified official music video found — using album cover."
+            officialVideoState is MusicVideoBackgroundState.Unavailable -> officialVideoState.reason
+            else -> "Waiting for track playback…"
+        }
+    }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1644,9 +1700,44 @@ private fun VideoBackgroundDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(novaColors.recessedSurface)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Automatic Official Music Video",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = autoMusicVideoEnabled,
+                        onCheckedChange = onToggleAutoMusicVideo
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(novaColors.borderSubtle)
+                )
                 Text(
-                    text = "Attach a looping muted video for \"${song.title}\". Pick a local video file or paste a direct https:// link (.mp4, .webm, .m4v, .mov, .m3u8). Audio always plays uninterrupted.",
+                    text = "Custom Motion Artwork for \"${song.title}\": pick a local video file or paste a direct https:// link (.mp4, .webm, .m4v, .mov, .m3u8). Audio always plays uninterrupted.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

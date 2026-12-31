@@ -90,7 +90,9 @@ data class YouTubeVideoItem(
     val kind: String = "youtube#video",
     val liveBroadcastContent: String = "none",
     val matchedQueries: List<String> = emptyList(),
-    val relevanceScore: Double = 0.0
+    val relevanceScore: Double = 0.0,
+    val embeddable: Boolean? = null,
+    val privacyStatus: String = ""
 ) {
     val stableSongId: Long
         get() = DiscoverIdMapper.stableTrackId(YOUTUBE_PROVIDER_ID, videoId)
@@ -140,7 +142,9 @@ data class YouTubeVideoItem(
             kind = kind.ifBlank { other.kind },
             liveBroadcastContent = if (liveBroadcastContent != "none") liveBroadcastContent else other.liveBroadcastContent,
             matchedQueries = mergedQueries,
-            relevanceScore = maxOf(relevanceScore, other.relevanceScore)
+            relevanceScore = maxOf(relevanceScore, other.relevanceScore),
+            embeddable = embeddable ?: other.embeddable,
+            privacyStatus = privacyStatus.ifBlank { other.privacyStatus }
         )
     }
 
@@ -267,6 +271,29 @@ data class YouTubePlaybackRequest(
 ) {
     val currentItem: YouTubeVideoItem?
         get() = items.getOrNull(currentIndex)
+}
+
+@Immutable
+data class OfficialMusicVideoMatch(
+    val videoId: String,
+    val title: String,
+    val channelTitle: String,
+    val channelId: String = "",
+    val thumbnailUrl: String? = null,
+    val durationMs: Long = 0L,
+    val matchScore: Double = 0.0,
+    val isOfficialChannel: Boolean = false,
+    val isVerifiedLabel: Boolean = false,
+    val matchedByIsrc: Boolean = false
+)
+
+@Immutable
+sealed interface MusicVideoBackgroundState {
+    data object Idle : MusicVideoBackgroundState
+    data object Searching : MusicVideoBackgroundState
+    data class Matched(val match: OfficialMusicVideoMatch, val fromCache: Boolean = false) : MusicVideoBackgroundState
+    data object NoMatch : MusicVideoBackgroundState
+    data class Unavailable(val reason: String) : MusicVideoBackgroundState
 }
 
 val Song.isYouTubeTrack: Boolean

@@ -32,7 +32,8 @@ data class Song(
     val licenseUrl: String? = null,
     val localCachePath: String? = null,
     val isDownloaded: Boolean = false,
-    val videoArtworkUrl: String? = null
+    val videoArtworkUrl: String? = null,
+    val isrc: String? = null
 ) {
     val fileExtension: String
         get() = path.substringAfterLast('.', missingDelimiterValue = "")

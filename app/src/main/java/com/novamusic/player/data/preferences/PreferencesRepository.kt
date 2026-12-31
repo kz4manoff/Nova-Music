@@ -59,6 +59,7 @@ data class AppSettings(
     val playerAnimationStyle: PlayerAnimationStyle = PlayerAnimationStyle.FLUID,
     val navBarAppearance: NavBarAppearance = NavBarAppearance.FLOATING_GLASS,
     val interfaceAnimations: Boolean = true,
+    val autoMusicVideoBackground: Boolean = true,
     // Playback
     val audioQuality: AudioQualityMode = AudioQualityMode.HIGH_RES,
     val gaplessPlayback: Boolean = true,
@@ -149,6 +150,7 @@ class PreferencesRepository(private val context: Context) {
         val PLAYER_ANIM_STYLE = stringPreferencesKey("player_anim_style")
         val NAV_BAR_APPEARANCE = stringPreferencesKey("nav_bar_appearance")
         val INTERFACE_ANIMATIONS = booleanPreferencesKey("interface_animations")
+        val AUTO_MUSIC_VIDEO_BACKGROUND = booleanPreferencesKey("auto_music_video_background")
 
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
@@ -278,6 +280,7 @@ class PreferencesRepository(private val context: Context) {
                 runCatching { NavBarAppearance.valueOf(it) }.getOrNull()
             } ?: NavBarAppearance.FLOATING_GLASS,
             interfaceAnimations = prefs[Keys.INTERFACE_ANIMATIONS] ?: true,
+            autoMusicVideoBackground = prefs[Keys.AUTO_MUSIC_VIDEO_BACKGROUND] ?: true,
             audioQuality = prefs[Keys.AUDIO_QUALITY]?.let {
                 runCatching { AudioQualityMode.valueOf(it) }.getOrNull()
             } ?: AudioQualityMode.HIGH_RES,
@@ -436,6 +439,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setInterfaceAnimations(enabled: Boolean) {
         context.dataStore.edit { it[Keys.INTERFACE_ANIMATIONS] = enabled }
+    }
+
+    suspend fun setAutoMusicVideoBackground(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_MUSIC_VIDEO_BACKGROUND] = enabled }
     }
 
     suspend fun setAudioQuality(quality: AudioQualityMode) {

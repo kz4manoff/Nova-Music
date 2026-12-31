@@ -48,7 +48,8 @@ class NovaViewModelFactory(
                     container.audioPlayerManager,
                     container.preferencesRepository,
                     container.equalizerManager,
-                    container.audioOutputManager
+                    container.audioOutputManager,
+                    container.youTubeRepository
                 ) as T
             }
             modelClass.isAssignableFrom(EqualizerViewModel::class.java) -> {

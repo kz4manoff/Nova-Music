@@ -101,15 +101,15 @@ import java.util.Date
 import java.util.Locale
 
 private const val TAG = "NovaYouTubeDiag"
-private const val CLIENT_IDENTITY_HOST = "com.novamusic.player"
-private const val CLIENT_IDENTITY_BASE_URL = "https://com.novamusic.player/"
-private const val CLIENT_IDENTITY_ORIGIN = "https://com.novamusic.player"
+internal const val CLIENT_IDENTITY_HOST = "com.novamusic.player"
+internal const val CLIENT_IDENTITY_BASE_URL = "https://com.novamusic.player/"
+internal const val CLIENT_IDENTITY_ORIGIN = "https://com.novamusic.player"
 private const val MAX_DIAG_EVENTS = 80
 
 private const val DIAG_ERROR_SCRIPT_LOAD = -1001
 private const val DIAG_ERROR_RENDER_GONE = -1003
 
-private val ALLOWED_WEBVIEW_HOSTS = setOf(
+internal val ALLOWED_WEBVIEW_HOSTS = setOf(
     CLIENT_IDENTITY_HOST,
     "www.youtube.com",
     "youtube.com",

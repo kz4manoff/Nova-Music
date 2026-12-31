@@ -26,7 +26,10 @@ import com.novamusic.player.data.model.PlaylistWithSongs
 import com.novamusic.player.data.model.Song
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.data.youtube.MusicVideoBackgroundState
+import com.novamusic.player.data.youtube.YouTubeRepository
 import com.novamusic.player.data.youtube.YouTubeVideoItem
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +46,8 @@ class PlayerViewModel(
     private val playerManager: AudioPlayerManager,
     private val preferences: PreferencesRepository,
     equalizerManager: EqualizerManager,
-    private val audioOutputManager: AudioOutputManager
+    private val audioOutputManager: AudioOutputManager,
+    private val youTubeRepository: YouTubeRepository
 ) : ViewModel() {
 
     val playerState: StateFlow<PlayerUiState> = playerManager.playerState
@@ -66,6 +70,15 @@ class PlayerViewModel(
     val highResArtwork: StateFlow<Boolean> = preferences.appSettings
         .map { it.highResArtwork }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val autoMusicVideoBackground: StateFlow<Boolean> = preferences.appSettings
+        .map { it.autoMusicVideoBackground }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    private val _officialVideoBackgroundState =
+        MutableStateFlow<MusicVideoBackgroundState>(MusicVideoBackgroundState.Idle)
+    val officialVideoBackgroundState: StateFlow<MusicVideoBackgroundState> =
+        _officialVideoBackgroundState.asStateFlow()
 
     private val _lyricsResult = MutableStateFlow(
         LyricsResult(emptyList(), isSynchronized = false, source = LyricsSource.NONE)
@@ -151,6 +164,30 @@ class PlayerViewModel(
                         null
                     }
                 }
+        }
+        viewModelScope.launch {
+            combine(
+                playerState
+                    .map { it.currentSong }
+                    .distinctUntilChanged { old, new ->
+                        old?.id == new?.id &&
+                            old?.title == new?.title &&
+                            old?.artist == new?.artist &&
+                            old?.album == new?.album &&
+                            old?.isrc == new?.isrc &&
+                            old?.externalId == new?.externalId
+                    },
+                autoMusicVideoBackground
+            ) { song, enabled ->
+                song to enabled
+            }.collectLatest { (song, enabled) ->
+                // Immediately clear the previous track's video so it never flashes over a new track.
+                _officialVideoBackgroundState.value = MusicVideoBackgroundState.Idle
+                if (!enabled || song == null) return@collectLatest
+                delay(OFFICIAL_VIDEO_DEBOUNCE_MS)
+                _officialVideoBackgroundState.value = MusicVideoBackgroundState.Searching
+                _officialVideoBackgroundState.value = youTubeRepository.resolveOfficialMusicVideo(song)
+            }
         }
     }
 
@@ -249,6 +286,31 @@ class PlayerViewModel(
 
     fun setArtworkStyle(style: ArtworkStyle) {
         viewModelScope.launch { preferences.setArtworkStyle(style) }
+    }
+
+    fun setAutoMusicVideoBackground(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoMusicVideoBackground(enabled) }
+    }
+
+    fun onOfficialVideoEmbedFailed(song: Song, videoId: String, errorCode: Int) {
+        val isPermanentEmbedRestriction = errorCode in UNEMBEDDABLE_ERROR_CODES
+        if (isPermanentEmbedRestriction) {
+            viewModelScope.launch {
+                youTubeRepository.markOfficialMusicVideoUnembeddable(song, videoId)
+            }
+        }
+        val activeSongId = playerState.value.currentSong?.id
+        val currentState = _officialVideoBackgroundState.value
+        if (activeSongId == song.id &&
+            currentState is MusicVideoBackgroundState.Matched &&
+            currentState.match.videoId == videoId
+        ) {
+            _officialVideoBackgroundState.value = if (isPermanentEmbedRestriction) {
+                MusicVideoBackgroundState.NoMatch
+            } else {
+                MusicVideoBackgroundState.Unavailable("Music video playback unavailable.")
+            }
+        }
     }
 
     fun startSleepTimer(minutes: Int) = playerManager.startSleepTimer(minutes)
@@ -351,5 +413,10 @@ class PlayerViewModel(
             }
             _translationLoading.value = false
         }
+    }
+
+    companion object {
+        private const val OFFICIAL_VIDEO_DEBOUNCE_MS = 350L
+        private val UNEMBEDDABLE_ERROR_CODES = setOf(100, 101, 150, 152)
     }
 }

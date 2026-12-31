@@ -406,11 +406,11 @@ fun PlayerOptionsBottomSheet(
                             icon = Icons.Rounded.VideoLibrary,
                             title = "Video Background",
                             subtitle = if (hasVideoBackground) {
-                                "Custom looping motion artwork attached to this track"
+                                "Official music video or custom looping background active"
                             } else {
-                                "Attach a local video or direct HTTPS clip for this track"
+                                "Auto official music video or custom local/HTTPS clip"
                             },
-                            trailingBadge = if (hasVideoBackground) "Active" else "Add",
+                            trailingBadge = if (hasVideoBackground) "Active" else "Off",
                             highlighted = hasVideoBackground,
                             showChevron = true,
                             onClick = { runSingleAction(onOpenVideoBackground) }

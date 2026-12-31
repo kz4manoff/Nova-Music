@@ -152,7 +152,9 @@ class YouTubeApiService(
                     publishedAt = details.publishedAt?.takeIf { it.isNotBlank() } ?: item.publishedAt,
                     categoryId = details.categoryId.ifBlank { item.categoryId },
                     liveBroadcastContent = details.liveBroadcastContent.takeIf { it.isNotBlank() } ?: item.liveBroadcastContent,
-                    description = item.description.ifBlank { details.description.orEmpty() }
+                    description = item.description.ifBlank { details.description.orEmpty() },
+                    embeddable = details.embeddable ?: item.embeddable,
+                    privacyStatus = details.privacyStatus.ifBlank { item.privacyStatus }
                 )
             } else {
                 item
@@ -168,7 +170,7 @@ class YouTubeApiService(
         val result = LinkedHashMap<String, VideoMetadataEnrichment>()
         cleanIds.chunked(50).forEach { batch ->
             val params = linkedMapOf(
-                "part" to "contentDetails,statistics,snippet",
+                "part" to "contentDetails,statistics,snippet,status",
                 "id" to batch.joinToString(","),
                 "key" to cfg.apiKey.trim()
             )
@@ -229,7 +231,9 @@ class YouTubeApiService(
         val categoryId: String = "",
         val liveBroadcastContent: String = "none",
         val description: String? = null,
-        val publishedAt: String? = null
+        val publishedAt: String? = null,
+        val embeddable: Boolean? = null,
+        val privacyStatus: String = ""
     )
 
     companion object {
@@ -308,6 +312,11 @@ class YouTubeApiService(
                     val durationMs = YouTubeDurationParser.parseIso8601ToMillis(contentDetails?.safeOptString("duration"))
                     val viewCount = statistics?.safeOptString("viewCount")?.toLongOrNull() ?: 0L
                     val thumb = extractBestThumbnail(snippet.optJSONObject("thumbnails"), videoId)
+                    val statusObj = obj.optJSONObject("status")
+                    val embeddable = if (statusObj != null && statusObj.has("embeddable") && !statusObj.isNull("embeddable")) {
+                        statusObj.optBoolean("embeddable")
+                    } else null
+                    val privacyStatus = statusObj?.safeOptString("privacyStatus")?.trim().orEmpty()
                     items.add(
                         YouTubeVideoItem(
                             videoId = videoId,
@@ -321,7 +330,9 @@ class YouTubeApiService(
                             description = YouTubeUrlBuilder.decodeHtmlEntities(description),
                             categoryId = categoryId,
                             kind = kind.ifBlank { "youtube#video" },
-                            liveBroadcastContent = liveBroadcastContent
+                            liveBroadcastContent = liveBroadcastContent,
+                            embeddable = embeddable,
+                            privacyStatus = privacyStatus
                         )
                     )
                 }
@@ -352,6 +363,11 @@ class YouTubeApiService(
                 val publishedAt = snippet?.safeOptString("publishedAt")?.trim()?.takeIf { it.isNotBlank() }
                 val description = snippet?.safeOptString("description")?.trim()?.takeIf { it.isNotBlank() }
                     ?.let { YouTubeUrlBuilder.decodeHtmlEntities(it) }
+                val statusObj = obj.optJSONObject("status")
+                val embeddable = if (statusObj != null && statusObj.has("embeddable") && !statusObj.isNull("embeddable")) {
+                    statusObj.optBoolean("embeddable")
+                } else null
+                val privacyStatus = statusObj?.safeOptString("privacyStatus")?.trim().orEmpty()
                 map[videoId] = VideoMetadataEnrichment(
                     durationMs = durationMs,
                     viewCount = viewCount,
@@ -359,7 +375,9 @@ class YouTubeApiService(
                     categoryId = categoryId,
                     liveBroadcastContent = liveBroadcastContent,
                     description = description,
-                    publishedAt = publishedAt
+                    publishedAt = publishedAt,
+                    embeddable = embeddable,
+                    privacyStatus = privacyStatus
                 )
             }
             return map

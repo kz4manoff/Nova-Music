@@ -41,10 +41,20 @@ class YouTubeRepository(
     private val inFlightSearches = ConcurrentHashMap<String, CompletableDeferred<Result<YouTubeSearchPage>>>()
     private val uploadsCache = ConcurrentHashMap<String, CachedPage>()
     private val inFlightUploads = ConcurrentHashMap<String, CompletableDeferred<Result<YouTubeSearchPage>>>()
+    private val officialVideoCache = ConcurrentHashMap<String, CachedOfficialVideoEntry>()
+    private val inFlightOfficialVideoLookups = ConcurrentHashMap<String, CompletableDeferred<MusicVideoBackgroundState>>()
+    private val officialVideoCacheMutex = Mutex()
+    @Volatile
+    private var officialVideoCacheLoaded = false
     private var cachedFeed: YouTubeFeed? = null
 
     private val _playbackRequest = MutableStateFlow<YouTubePlaybackRequest?>(null)
     val playbackRequest: StateFlow<YouTubePlaybackRequest?> = _playbackRequest.asStateFlow()
+
+    data class CachedOfficialVideoEntry(
+        val savedAtMs: Long,
+        val match: OfficialMusicVideoMatch?
+    )
 
     data class CachedPage(
         val savedAtMs: Long,
@@ -988,6 +998,322 @@ class YouTubeRepository(
         _playbackRequest.value = null
     }
 
+    /**
+     * Asynchronously resolves a verified, embeddable Official Music Video for [song].
+     * Uses persistent disk + in-memory caching (30-day positive TTL, 24-hour negative TTL)
+     * and in-flight deduplication so music starts immediately and API quota is conserved.
+     */
+    suspend fun resolveOfficialMusicVideo(song: Song): MusicVideoBackgroundState {
+        val knownYtId = if (song.isYouTubeTrack) {
+            song.externalId?.trim()?.takeIf { YouTubeUrlBuilder.isValidVideoId(it) }
+        } else {
+            null
+        }
+        val knownArtwork = song.artworkUri.toString().takeIf { it.startsWith("https://", ignoreCase = true) }
+        return resolveOfficialMusicVideoForInput(
+            lookupInput = OfficialMusicVideoMatcher.fromSong(song),
+            knownYouTubeVideoId = knownYtId,
+            knownYouTubeArtworkUrl = knownArtwork
+        )
+    }
+
+    internal suspend fun resolveOfficialMusicVideoForInput(
+        lookupInput: OfficialMusicVideoMatcher.TrackLookupInput,
+        knownYouTubeVideoId: String? = null,
+        knownYouTubeArtworkUrl: String? = null
+    ): MusicVideoBackgroundState =
+        withContext(Dispatchers.IO) {
+            val cacheKey = OfficialMusicVideoMatcher.buildCacheKey(lookupInput)
+            if (cacheKey.isBlank() || cacheKey == "track:||") {
+                return@withContext MusicVideoBackgroundState.NoMatch
+            }
+
+            ensureOfficialVideoCacheLoaded()
+            val now = clockMs()
+
+            // Fast path: check persistent cache (works even when offline or without quota!)
+            officialVideoCache[cacheKey]?.let { entry ->
+                val ttl = if (entry.match != null) OFFICIAL_MV_POSITIVE_TTL_MS else OFFICIAL_MV_NEGATIVE_TTL_MS
+                if ((now - entry.savedAtMs) < ttl) {
+                    return@withContext if (entry.match != null) {
+                        MusicVideoBackgroundState.Matched(entry.match, fromCache = true)
+                    } else {
+                        MusicVideoBackgroundState.NoMatch
+                    }
+                }
+            }
+
+            // If this track is already a known YouTube track, reuse its ID directly (1 quota unit for status check)
+            if (knownYouTubeVideoId != null && YouTubeUrlBuilder.isValidVideoId(knownYouTubeVideoId)) {
+                val ytId = knownYouTubeVideoId.trim()
+                val directMatch = OfficialMusicVideoMatch(
+                    videoId = ytId,
+                    title = lookupInput.title,
+                    channelTitle = lookupInput.artist,
+                    thumbnailUrl = knownYouTubeArtworkUrl ?: YouTubeUrlBuilder.fallbackThumbnailUrl(ytId),
+                    durationMs = lookupInput.durationMs,
+                    matchScore = 100.0,
+                    isOfficialChannel = true
+                )
+                if (!apiService.isConfigured) {
+                    return@withContext MusicVideoBackgroundState.Matched(directMatch, fromCache = false)
+                }
+                val details = runCatching { apiService.fetchVideoDetails(listOf(ytId))[ytId] }.getOrNull()
+                if (details != null &&
+                    (details.embeddable == false ||
+                        (details.privacyStatus.isNotBlank() && !details.privacyStatus.equals("public", ignoreCase = true)))
+                ) {
+                    putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(now, null))
+                    return@withContext MusicVideoBackgroundState.NoMatch
+                }
+                val enriched = directMatch.copy(
+                    thumbnailUrl = details?.thumbnailUrl ?: directMatch.thumbnailUrl,
+                    durationMs = details?.durationMs?.takeIf { it > 0L } ?: directMatch.durationMs
+                )
+                putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(now, enriched))
+                return@withContext MusicVideoBackgroundState.Matched(enriched, fromCache = false)
+            }
+
+            if (!apiService.isConfigured) {
+                return@withContext MusicVideoBackgroundState.Unavailable(
+                    "YouTube Data API v3 key is not configured."
+                )
+            }
+
+            val queries = OfficialMusicVideoMatcher.buildLookupQueries(lookupInput)
+            if (queries.isEmpty()) {
+                putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(now, null))
+                return@withContext MusicVideoBackgroundState.NoMatch
+            }
+
+            val newDeferred = CompletableDeferred<MusicVideoBackgroundState>()
+            val existing = inFlightOfficialVideoLookups.putIfAbsent(cacheKey, newDeferred)
+            if (existing != null) {
+                return@withContext existing.await()
+            }
+
+            try {
+                val resultState = runOfficialMusicVideoSearch(lookupInput, queries, cacheKey)
+                newDeferred.complete(resultState)
+                resultState
+            } catch (t: Throwable) {
+                val fallback = MusicVideoBackgroundState.Unavailable(t.message ?: "Unable to look up music video.")
+                newDeferred.complete(fallback)
+                fallback
+            } finally {
+                inFlightOfficialVideoLookups.remove(cacheKey, newDeferred)
+            }
+        }
+
+    /**
+     * Records a video as unembeddable/unavailable when the official IFrame player rejects it
+     * (errors 100, 101, 150, 152) so future plays keep the album cover instead of retrying it.
+     */
+    suspend fun markOfficialMusicVideoUnembeddable(song: Song, failedVideoId: String) =
+        markOfficialMusicVideoUnembeddableForInput(
+            lookupInput = OfficialMusicVideoMatcher.fromSong(song),
+            failedVideoId = failedVideoId
+        )
+
+    internal suspend fun markOfficialMusicVideoUnembeddableForInput(
+        lookupInput: OfficialMusicVideoMatcher.TrackLookupInput,
+        failedVideoId: String
+    ) =
+        withContext(Dispatchers.IO) {
+            val cacheKey = OfficialMusicVideoMatcher.buildCacheKey(lookupInput)
+            if (cacheKey.isBlank() || cacheKey == "track:||") return@withContext
+            ensureOfficialVideoCacheLoaded()
+            val current = officialVideoCache[cacheKey]
+            if (current?.match == null || current.match.videoId == failedVideoId) {
+                putOfficialVideoCacheEntry(
+                    cacheKey = cacheKey,
+                    entry = CachedOfficialVideoEntry(savedAtMs = clockMs(), match = null)
+                )
+            }
+        }
+
+    private suspend fun runOfficialMusicVideoSearch(
+        lookupInput: OfficialMusicVideoMatcher.TrackLookupInput,
+        queries: List<Pair<String, Boolean>>,
+        cacheKey: String
+    ): MusicVideoBackgroundState {
+        val candidatesById = LinkedHashMap<String, YouTubeVideoItem>()
+        val isrcMatchedIds = mutableSetOf<String>()
+        var lastError: Throwable? = null
+        var anyQuerySucceeded = false
+
+        for ((index, pair) in queries.withIndex()) {
+            val (queryText, isIsrcQuery) = pair
+            // Skip album fallback query if earlier query already yielded a verified official match
+            if (index >= 1 && !isIsrcQuery && candidatesById.isNotEmpty()) {
+                val earlyMatch = OfficialMusicVideoMatcher.verifyAndSelectBestMatch(
+                    input = lookupInput,
+                    candidates = candidatesById.values.toList(),
+                    matchedByIsrcIds = isrcMatchedIds
+                )
+                if (earlyMatch != null) {
+                    putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(clockMs(), earlyMatch))
+                    return MusicVideoBackgroundState.Matched(earlyMatch, fromCache = false)
+                }
+            }
+
+            val pageResult = runCatching {
+                apiService.searchMusicVideos(
+                    query = queryText,
+                    maxResults = 8,
+                    order = YouTubeSearchOrder.RELEVANCE,
+                    regionCode = null,
+                    videoCategoryId = YouTubeApiService.MUSIC_CATEGORY_ID,
+                    videoEmbeddableOnly = true
+                )
+            }
+
+            pageResult.onSuccess { page ->
+                anyQuerySucceeded = true
+                page.items.forEach { item ->
+                    val existing = candidatesById[item.videoId]
+                    candidatesById[item.videoId] = if (existing == null) item else existing.mergeRichMetadata(item)
+                    if (isIsrcQuery) {
+                        isrcMatchedIds.add(item.videoId)
+                    }
+                }
+            }.onFailure { err ->
+                lastError = err
+                if (err is YouTubeException.QuotaExceeded ||
+                    err is YouTubeException.InvalidApiKey ||
+                    err is YouTubeException.AccessNotConfigured
+                ) {
+                    return MusicVideoBackgroundState.Unavailable(err.message ?: "YouTube API unavailable.")
+                }
+                if (err is YouTubeException.NetworkError) {
+                    // Offline: don't cache negative result so we can retry when online
+                    return MusicVideoBackgroundState.Unavailable(err.message ?: "Offline.")
+                }
+            }
+
+            // If ISRC returned a verified match, stop immediately to save quota
+            if (isIsrcQuery && candidatesById.isNotEmpty()) {
+                val isrcMatch = OfficialMusicVideoMatcher.verifyAndSelectBestMatch(
+                    input = lookupInput,
+                    candidates = candidatesById.values.toList(),
+                    matchedByIsrcIds = isrcMatchedIds
+                )
+                if (isrcMatch != null) {
+                    putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(clockMs(), isrcMatch))
+                    return MusicVideoBackgroundState.Matched(isrcMatch, fromCache = false)
+                }
+            }
+        }
+
+        if (!anyQuerySucceeded && lastError != null) {
+            return MusicVideoBackgroundState.Unavailable(lastError?.message ?: "Unable to search YouTube.")
+        }
+
+        val best = OfficialMusicVideoMatcher.verifyAndSelectBestMatch(
+            input = lookupInput,
+            candidates = candidatesById.values.toList(),
+            matchedByIsrcIds = isrcMatchedIds
+        )
+        putOfficialVideoCacheEntry(cacheKey, CachedOfficialVideoEntry(clockMs(), best))
+        return if (best != null) {
+            MusicVideoBackgroundState.Matched(best, fromCache = false)
+        } else {
+            MusicVideoBackgroundState.NoMatch
+        }
+    }
+
+    private suspend fun ensureOfficialVideoCacheLoaded() {
+        if (officialVideoCacheLoaded) return
+        officialVideoCacheMutex.withLock {
+            if (officialVideoCacheLoaded) return
+            val file = officialVideoCacheFile()
+            if (file != null && file.exists()) {
+                runCatching {
+                    val root = JSONObject(file.readText(Charsets.UTF_8))
+                    val entries = root.optJSONObject("entries") ?: JSONObject()
+                    val keys = entries.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val obj = entries.optJSONObject(key) ?: continue
+                        val savedAtMs = obj.optLong("savedAtMs", 0L)
+                        val matchObj = obj.optJSONObject("match")
+                        val match = if (matchObj != null) {
+                            val videoId = matchObj.optString("videoId").trim()
+                            if (YouTubeUrlBuilder.isValidVideoId(videoId)) {
+                                OfficialMusicVideoMatch(
+                                    videoId = videoId,
+                                    title = matchObj.optString("title"),
+                                    channelTitle = matchObj.optString("channelTitle"),
+                                    channelId = matchObj.optString("channelId"),
+                                    thumbnailUrl = matchObj.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                                    durationMs = matchObj.optLong("durationMs", 0L),
+                                    matchScore = matchObj.optDouble("matchScore", 0.0),
+                                    isOfficialChannel = matchObj.optBoolean("isOfficialChannel", false),
+                                    isVerifiedLabel = matchObj.optBoolean("isVerifiedLabel", false),
+                                    matchedByIsrc = matchObj.optBoolean("matchedByIsrc", false)
+                                )
+                            } else null
+                        } else null
+                        officialVideoCache[key] = CachedOfficialVideoEntry(savedAtMs = savedAtMs, match = match)
+                    }
+                }
+            }
+            officialVideoCacheLoaded = true
+        }
+    }
+
+    private suspend fun putOfficialVideoCacheEntry(cacheKey: String, entry: CachedOfficialVideoEntry) {
+        officialVideoCache[cacheKey] = entry
+        // Bound cache size cleanly (drop oldest entries past max)
+        if (officialVideoCache.size > OFFICIAL_MV_CACHE_MAX_ENTRIES) {
+            val overflow = officialVideoCache.size - OFFICIAL_MV_CACHE_MAX_ENTRIES
+            officialVideoCache.entries
+                .sortedBy { it.value.savedAtMs }
+                .take(overflow)
+                .forEach { officialVideoCache.remove(it.key) }
+        }
+        officialVideoCacheMutex.withLock {
+            val file = officialVideoCacheFile() ?: return
+            runCatching {
+                val entriesJson = JSONObject()
+                officialVideoCache.forEach { (key, value) ->
+                    val entryObj = JSONObject().apply {
+                        put("savedAtMs", value.savedAtMs)
+                        val match = value.match
+                        if (match != null) {
+                            put(
+                                "match",
+                                JSONObject().apply {
+                                    put("videoId", match.videoId)
+                                    put("title", match.title)
+                                    put("channelTitle", match.channelTitle)
+                                    put("channelId", match.channelId)
+                                    put("thumbnailUrl", match.thumbnailUrl ?: JSONObject.NULL)
+                                    put("durationMs", match.durationMs)
+                                    put("matchScore", match.matchScore)
+                                    put("isOfficialChannel", match.isOfficialChannel)
+                                    put("isVerifiedLabel", match.isVerifiedLabel)
+                                    put("matchedByIsrc", match.matchedByIsrc)
+                                }
+                            )
+                        } else {
+                            put("match", JSONObject.NULL)
+                        }
+                    }
+                    entriesJson.put(key, entryObj)
+                }
+                val root = JSONObject().apply { put("entries", entriesJson) }
+                file.writeText(root.toString(), Charsets.UTF_8)
+            }
+        }
+    }
+
+    private fun officialVideoCacheFile(): File? {
+        val dir = cacheDir ?: return null
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, OFFICIAL_MV_CACHE_FILENAME)
+    }
+
     private fun buildEffectiveQuery(rawQuery: String, category: YouTubeCategory): String {
         val q = rawQuery.trim()
         return when {
@@ -1096,6 +1422,10 @@ class YouTubeRepository(
     companion object {
         const val FEED_CACHE_TTL_MS = 30 * 60 * 1000L // 30 min feed cache to conserve daily YouTube quota
         const val SEARCH_CACHE_TTL_MS = 10 * 60 * 1000L // 10 min search cache
+        const val OFFICIAL_MV_POSITIVE_TTL_MS = 30L * 24L * 60L * 60L * 1000L // 30 days for verified official MVs
+        const val OFFICIAL_MV_NEGATIVE_TTL_MS = 24L * 60L * 60L * 1000L // 24 hours for no-match/unembeddable
+        private const val OFFICIAL_MV_CACHE_MAX_ENTRIES = 500
         private const val FEED_CACHE_FILENAME = "youtube_discover_feed_v1.json"
+        private const val OFFICIAL_MV_CACHE_FILENAME = "youtube_official_mv_cache_v1.json"
     }
 }
