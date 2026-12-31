@@ -186,7 +186,10 @@ class PlayerViewModel(
                 if (!enabled || song == null) return@collectLatest
                 delay(OFFICIAL_VIDEO_DEBOUNCE_MS)
                 _officialVideoBackgroundState.value = MusicVideoBackgroundState.Searching
-                _officialVideoBackgroundState.value = youTubeRepository.resolveOfficialMusicVideo(song)
+                val resolved = youTubeRepository.resolveOfficialMusicVideo(song)
+                if (playerState.value.currentSong?.id == song.id && autoMusicVideoBackground.value) {
+                    _officialVideoBackgroundState.value = resolved
+                }
             }
         }
     }

@@ -3,6 +3,8 @@ package com.novamusic.player.data.youtube
 import com.novamusic.player.data.discover.DiscoverHttpClient
 import com.novamusic.player.data.discover.DiscoverHttpResponse
 import com.novamusic.player.data.discover.DownloadedFileInfo
+import com.novamusic.player.ui.player.buildBackgroundIFrameHtml
+import com.novamusic.player.ui.player.buildBackgroundYouTubeEmbedUrl
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -308,6 +310,40 @@ class OfficialMusicVideoMatcherTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun backgroundYouTubeEmbed_disablesCaptionsAndSuppressesRuntimeModules() {
+        val url = buildBackgroundYouTubeEmbedUrl(
+            videoId = "4NRXx6U8ABQ",
+            origin = "https://com.novamusic.player"
+        )
+        assertTrue(url.contains("https://www.youtube.com/embed/4NRXx6U8ABQ?"))
+        assertTrue(url.contains("cc_load_policy=0"))
+        assertTrue(url.contains("iv_load_policy=3"))
+        assertTrue(url.contains("controls=0"))
+        assertTrue(url.contains("mute=1"))
+        assertTrue(url.contains("autoplay=1"))
+        assertTrue(url.contains("playsinline=1"))
+        assertTrue(url.contains("enablejsapi=1"))
+        assertTrue(url.contains("loop=1"))
+        assertTrue(url.contains("playlist=4NRXx6U8ABQ"))
+        assertTrue(url.contains("origin=https%3A%2F%2Fcom.novamusic.player"))
+        assertTrue(url.contains("widget_referrer=https%3A%2F%2Fcom.novamusic.player"))
+
+        val html = buildBackgroundIFrameHtml(
+            videoId = "4NRXx6U8ABQ",
+            origin = "https://com.novamusic.player"
+        )
+        assertTrue(html.contains("&amp;cc_load_policy=0"))
+        assertTrue(html.contains("unloadModule('captions')"))
+        assertTrue(html.contains("setOption('captions', 'track', {})"))
+        assertTrue(html.contains("onApiChange"))
+        assertTrue(html.contains("NovaYouTubeBg.onFirstFrame()"))
+        assertTrue(html.contains("background: #000"))
+
+        assertEquals("", buildBackgroundYouTubeEmbedUrl("invalid", "https://com.novamusic.player"))
+        assertEquals("", buildBackgroundIFrameHtml("bad/id?x=1", "https://com.novamusic.player"))
     }
 
     private fun candidate(
