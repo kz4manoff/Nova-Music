@@ -58,7 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -94,6 +96,7 @@ import com.novamusic.player.ui.components.LocalReducedMotion
 import com.novamusic.player.ui.components.novaDirectionalDrag
 import com.novamusic.player.ui.components.rememberNovaHaptic
 import com.novamusic.player.ui.components.shouldTriggerVerticalDismiss
+import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.utils.FormatUtils
@@ -120,6 +123,17 @@ fun LyricsScreen(
     val listState = rememberLazyListState()
 
     val accent = MaterialTheme.colorScheme.primary
+    val artworkPalette = LocalArtworkPalette.current
+    val lyricGlowPrimary by animateColorAsState(
+        targetValue = artworkPalette.glow,
+        animationSpec = tween(durationMillis = 480),
+        label = "lyric_glow_primary"
+    )
+    val lyricGlowSecondary by animateColorAsState(
+        targetValue = artworkPalette.primary,
+        animationSpec = tween(durationMillis = 480),
+        label = "lyric_glow_secondary"
+    )
     val novaColors = LocalNovaColors.current
     val reducedMotion = LocalReducedMotion.current
     val density = LocalDensity.current
@@ -490,12 +504,26 @@ fun LyricsScreen(
                             animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
                             label = "lyric_scale"
                         )
+                        val glowAlpha by animateFloatAsState(
+                            targetValue = if (isActive) 1f else 0f,
+                            animationSpec = tween(durationMillis = if (isActive) 340 else 220),
+                            label = "lyric_glow_alpha"
+                        )
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .scale(lineScale)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            lyricGlowPrimary.copy(alpha = 0.20f * glowAlpha),
+                                            lyricGlowSecondary.copy(alpha = 0.11f * glowAlpha),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
                                 .then(
                                     if (line.timestampMs != null) {
                                         Modifier.clickable { line.timestampMs.let { viewModel.seekTo(it) } }
@@ -503,7 +531,7 @@ fun LyricsScreen(
                                         Modifier
                                     }
                                 )
-                                .padding(vertical = 4.dp)
+                                .padding(horizontal = if (isActive) 14.dp else 4.dp, vertical = if (isActive) 10.dp else 4.dp)
                         ) {
                             if (line.timestampMs != null && isActive) {
                                 val precisionSuffix = when (lyricsResult.syncPrecision) {
@@ -514,7 +542,7 @@ fun LyricsScreen(
                                 Text(
                                     text = FormatUtils.formatDuration(line.timestampMs) + precisionSuffix,
                                     style = NovaMonoTelemetry.copy(fontSize = 10.sp),
-                                    color = accent,
+                                    color = lyricGlowPrimary,
                                     modifier = Modifier.padding(bottom = 3.dp)
                                 )
                             }
@@ -528,7 +556,9 @@ fun LyricsScreen(
                                     isActive = isActive,
                                     activeWordIndex = if (isActive) activeWordIndex else -1,
                                     baseColor = textColor,
-                                    accentColor = accent,
+                                    accentColor = lyricGlowPrimary,
+                                    glowColor = lyricGlowPrimary,
+                                    glowAlpha = glowAlpha,
                                     highlightWords = line.words.isNotEmpty() &&
                                         (lyricsResult.syncPrecision == LyricsSyncPrecision.WORD_EXACT || experimentalWordSync)
                                 )
@@ -536,6 +566,15 @@ fun LyricsScreen(
 
                             if (showTranslation && translatedLine != null) {
                                 val dir = if (isTranslationRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                                val translationShadow = if (isActive && glowAlpha > 0.02f && !reducedMotion) {
+                                    Shadow(
+                                        color = lyricGlowPrimary.copy(alpha = 0.45f * glowAlpha),
+                                        offset = Offset.Zero,
+                                        blurRadius = 16f
+                                    )
+                                } else {
+                                    null
+                                }
                                 CompositionLocalProvider(LocalLayoutDirection provides dir) {
                                     Text(
                                         text = translatedLine,
@@ -544,7 +583,8 @@ fun LyricsScreen(
                                                 MaterialTheme.typography.headlineMedium.copy(
                                                     fontWeight = FontWeight.ExtraBold,
                                                     fontSize = 26.sp,
-                                                    lineHeight = 34.sp
+                                                    lineHeight = 34.sp,
+                                                    shadow = translationShadow
                                                 )
                                             } else {
                                                 MaterialTheme.typography.headlineSmall.copy(
@@ -557,13 +597,14 @@ fun LyricsScreen(
                                             MaterialTheme.typography.bodyLarge.copy(
                                                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                                 fontSize = 17.sp,
-                                                lineHeight = 24.sp
+                                                lineHeight = 24.sp,
+                                                shadow = translationShadow
                                             )
                                         },
                                         color = if (displayMode == LyricsDisplayMode.TRANSLATION_ONLY) {
                                             textColor
                                         } else if (isActive) {
-                                            accent.copy(alpha = 0.92f)
+                                            lyricGlowPrimary.copy(alpha = 0.94f)
                                         } else {
                                             textColor.copy(alpha = 0.72f)
                                         },
@@ -623,13 +664,25 @@ private fun LyricLineText(
     activeWordIndex: Int,
     baseColor: Color,
     accentColor: Color,
+    glowColor: Color,
+    glowAlpha: Float,
     highlightWords: Boolean
 ) {
+    val activeShadow = if (isActive && glowAlpha > 0.02f) {
+        Shadow(
+            color = glowColor.copy(alpha = 0.62f * glowAlpha),
+            offset = Offset.Zero,
+            blurRadius = 22f
+        )
+    } else {
+        null
+    }
     val style = if (isActive) {
         MaterialTheme.typography.headlineMedium.copy(
             fontWeight = FontWeight.ExtraBold,
             fontSize = 27.sp,
-            lineHeight = 33.sp
+            lineHeight = 33.sp,
+            shadow = activeShadow
         )
     } else {
         MaterialTheme.typography.headlineSmall.copy(
@@ -640,16 +693,29 @@ private fun LyricLineText(
     }
 
     if (isActive && highlightWords && line.words.isNotEmpty()) {
-        val annotated = remember(line.words, activeWordIndex, baseColor, accentColor) {
+        val annotated = remember(line.words, activeWordIndex, baseColor, accentColor, glowColor, glowAlpha) {
             buildAnnotatedString {
                 line.words.forEachIndexed { idx, word ->
                     if (idx > 0) append(' ')
                     val wordColor = when {
-                        idx < activeWordIndex -> accentColor.copy(alpha = 0.88f)
+                        idx < activeWordIndex -> accentColor.copy(alpha = 0.90f)
                         idx == activeWordIndex -> Color.White
-                        else -> baseColor.copy(alpha = 0.42f)
+                        else -> baseColor.copy(alpha = 0.44f)
                     }
-                    withStyle(SpanStyle(color = wordColor)) {
+                    val wordShadow = when {
+                        idx == activeWordIndex && glowAlpha > 0.02f -> Shadow(
+                            color = glowColor.copy(alpha = 0.85f * glowAlpha),
+                            offset = Offset.Zero,
+                            blurRadius = 24f
+                        )
+                        idx < activeWordIndex && glowAlpha > 0.02f -> Shadow(
+                            color = glowColor.copy(alpha = 0.35f * glowAlpha),
+                            offset = Offset.Zero,
+                            blurRadius = 12f
+                        )
+                        else -> null
+                    }
+                    withStyle(SpanStyle(color = wordColor, shadow = wordShadow)) {
                         append(word.text)
                     }
                 }

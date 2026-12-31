@@ -1,6 +1,9 @@
 package com.novamusic.player.audio
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 /**
@@ -16,6 +19,10 @@ object VideoArtworkStore {
     private const val PREFS_NAME = "nova_video_artwork"
     private const val KEY_MAP_JSON = "track_video_urls"
 
+    private val _version = MutableStateFlow(0)
+    /** Increments whenever any track's associated video URL changes so UI updates immediately. */
+    val version: StateFlow<Int> = _version.asStateFlow()
+
     private val BLOCKED_HOST_TOKENS = listOf(
         "youtube.com",
         "youtu.be",
@@ -26,31 +33,37 @@ object VideoArtworkStore {
 
     private val ALLOWED_EXTENSIONS = setOf("mp4", "m4v", "webm", "mov", "m3u8")
 
-    fun isValidVideoArtworkUrl(rawUrl: String?): Boolean {
-        val candidate = rawUrl?.trim().orEmpty()
-        if (candidate.isEmpty()) return false
+    fun buildTrackKey(songId: Long, externalId: String?): String =
+        "${songId}_${externalId.orEmpty()}"
 
+    fun validateUrlError(rawUrl: String?): String? {
+        val candidate = rawUrl?.trim().orEmpty()
+        if (candidate.isEmpty()) return "Enter a direct https:// video URL or pick a local video file."
         if (candidate.startsWith("content://", ignoreCase = true)) {
-            return true
+            return null
         }
         if (!candidate.startsWith("https://", ignoreCase = true)) {
-            return false
+            return "Only secure https:// video URLs or picked local video files are supported."
         }
-
         val afterScheme = candidate.substringAfter("://")
         val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#').lowercase()
-        if (host.isBlank()) return false
-        if (BLOCKED_HOST_TOKENS.any { token -> host == token || host.endsWith(".$token") }) {
-            return false
+        if (host.isBlank()) {
+            return "That URL is missing a valid host name."
         }
-
+        if (BLOCKED_HOST_TOKENS.any { token -> host == token || host.endsWith(".$token") }) {
+            return "YouTube links cannot be used as motion artwork sources. Use a direct video URL or local video file."
+        }
         val pathPart = afterScheme.substringAfter('/', missingDelimiterValue = "")
             .substringBefore('?')
             .substringBefore('#')
         val ext = pathPart.substringAfterLast('.', missingDelimiterValue = "").lowercase()
-        // Require either a known direct video extension or an explicit content/video path
-        return ext.isEmpty() || ext in ALLOWED_EXTENSIONS
+        if (ext.isNotEmpty() && ext !in ALLOWED_EXTENSIONS) {
+            return "Unsupported video format (.$ext). Use MP4, M4V, WebM, MOV, or M3U8."
+        }
+        return null
     }
+
+    fun isValidVideoArtworkUrl(rawUrl: String?): Boolean = validateUrlError(rawUrl) == null
 
     fun resolveValidUrl(songVideoArtworkUrl: String?, storedUrl: String?): String? {
         return when {
@@ -91,5 +104,6 @@ object VideoArtworkStore {
     private fun writeMap(context: Context, map: JSONObject) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_MAP_JSON, map.toString()).apply()
+        _version.value = _version.value + 1
     }
 }

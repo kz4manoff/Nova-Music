@@ -117,6 +117,7 @@ fun SettingsScreen(
     onOpenAudioEffects: () -> Unit = {},
     onOpenHeadphones: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenNovaNotifications: () -> Unit = {},
     onOpenFcmDiagnostics: () -> Unit,
     onOpenLibraryManagement: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -373,12 +374,18 @@ fun SettingsScreen(
                     )
                     NovaSettingsDivider()
                     NovaSettingsCategoryRow(
-                        icon = Icons.Rounded.BugReport,
-                        title = "NOVA Notifications Diagnostics",
-                        description = "Firebase status, notification permission, FCM token & backend registration",
-                        statusBadge = if (fcmDiagnostics.isRegisteredConfirmed) "Registered" else fcmDiagnostics.registrationStatus,
-                        highlightIcon = !fcmDiagnostics.isRegisteredConfirmed,
-                        onClick = onOpenFcmDiagnostics
+                        icon = Icons.Rounded.Notifications,
+                        title = "Nova Notification",
+                        description = "App update alerts, broadcast announcements, channel controls & push diagnostics",
+                        statusBadge = when {
+                            !fcmDiagnostics.notificationPermissionGranted -> "Blocked"
+                            settings.updateNotificationsEnabled || settings.broadcastNotificationsEnabled -> "Active"
+                            else -> "Muted"
+                        },
+                        highlightIcon = !fcmDiagnostics.notificationPermissionGranted,
+                        onClick = {
+                            onOpenNovaNotifications()
+                        }
                     )
                     NovaSettingsDivider()
                     NovaSettingsCategoryRow(

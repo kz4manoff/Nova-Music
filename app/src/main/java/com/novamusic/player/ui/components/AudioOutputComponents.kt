@@ -56,7 +56,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,7 +80,6 @@ import com.novamusic.player.data.model.AudioOutputType
 import com.novamusic.player.data.model.AudioRoutingUiState
 import com.novamusic.player.data.model.OutputSwitchOutcome
 import com.novamusic.player.permissions.PermissionHelper
-import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 
@@ -101,7 +104,6 @@ fun AudioDeviceEventPopup(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val accent = MaterialTheme.colorScheme.primary
-    val palette = LocalArtworkPalette.current
 
     Box(
         modifier = modifier
@@ -139,7 +141,7 @@ fun AudioDeviceEventPopup(
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(26.dp),
                     highlighted = isConnected,
-                    accentTint = if (isConnected) palette.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    accentTint = if (isConnected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                     elevation = 22.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -346,6 +348,20 @@ fun AudioOutputSwitcherSheet(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         onRefreshPermissions()
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        onRefreshPermissions()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LiquidGlassSheet(onDismissRequest = onDismiss) {

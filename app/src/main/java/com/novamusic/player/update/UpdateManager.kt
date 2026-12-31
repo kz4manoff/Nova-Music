@@ -29,6 +29,7 @@ interface UpdatePreferencesStore {
     suspend fun getDismissedUpdateVersionCode(): Int
     suspend fun setDismissedUpdateVersionCode(versionCode: Int)
     suspend fun isAutoCheckUpdatesEnabled(): Boolean = true
+    suspend fun isUpdateNotificationsEnabled(): Boolean = true
     suspend fun isWifiOnlyDownloadEnabled(): Boolean = false
     suspend fun getLastNotifiedUpdateVersionCode(): Int = 0
     suspend fun setLastNotifiedUpdateVersionCode(versionCode: Int) {}
@@ -56,6 +57,9 @@ class RepositoryUpdatePreferencesStore(
 
     override suspend fun isAutoCheckUpdatesEnabled(): Boolean =
         preferences.appSettings.first().autoCheckUpdates
+
+    override suspend fun isUpdateNotificationsEnabled(): Boolean =
+        preferences.appSettings.first().updateNotificationsEnabled
 
     override suspend fun isWifiOnlyDownloadEnabled(): Boolean =
         preferences.appSettings.first().wifiOnlyUpdateDownloads
@@ -290,6 +294,7 @@ class UpdateManager(
                 val lastNotified = preferencesStore.getLastNotifiedUpdateVersionCode()
                 val dismissedNotif = preferencesStore.getDismissedNotificationVersionCode()
                 if (!manual &&
+                    preferencesStore.isUpdateNotificationsEnabled() &&
                     evaluation.config.versionCode > installedVersionCode &&
                     evaluation.config.versionCode > lastNotified &&
                     evaluation.config.versionCode != dismissedNotif

@@ -83,6 +83,7 @@ import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
 import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
+import com.novamusic.player.ui.theme.NovaRedGlow
 import com.novamusic.player.ui.theme.NovaRedPrimary
 import com.novamusic.player.ui.theme.rememberArtworkPalette
 import com.novamusic.player.wrapped.WrappedAnalyticsEngine
@@ -93,7 +94,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 
-private const val STORY_PAGE_COUNT = 8
+private const val STORY_PAGE_COUNT = 9
 
 @Composable
 fun WrappedScreen(
@@ -131,6 +132,7 @@ fun WrappedScreen(
         artworkUri = backdropUri,
         fallbackAccent = NovaRedPrimary
     )
+    val brandAccent = MaterialTheme.colorScheme.primary
 
     Box(
         modifier = Modifier
@@ -180,7 +182,7 @@ fun WrappedScreen(
                 StoryProgressRow(
                     totalPages = STORY_PAGE_COUNT,
                     currentPage = pagerState.currentPage,
-                    accentColor = dynamicPalette.primary,
+                    accentColor = brandAccent,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -214,7 +216,7 @@ fun WrappedScreen(
                             }
                         },
                         style = NovaMonoTelemetry.copy(fontSize = 10.sp),
-                        color = dynamicPalette.glow,
+                        color = NovaRedGlow,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -226,7 +228,7 @@ fun WrappedScreen(
                     onClick = { viewModel.refreshFromCloud() },
                     size = 40.dp,
                     iconSize = 19.dp,
-                    tint = if (uiState.isSignedInForCloud) dynamicPalette.glow else Color.White.copy(alpha = 0.55f)
+                    tint = if (uiState.isSignedInForCloud) NovaRedGlow else Color.White.copy(alpha = 0.55f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
 
@@ -265,7 +267,7 @@ fun WrappedScreen(
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(14.dp),
                         highlighted = selected,
-                        accentTint = dynamicPalette.primary,
+                        accentTint = brandAccent,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         onClick = {
                             if (uiState.selectedSnapshotKey != null || uiState.selectedPeriod != period) {
@@ -297,7 +299,7 @@ fun WrappedScreen(
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(12.dp),
                             highlighted = isSelected,
-                            accentTint = dynamicPalette.glow,
+                            accentTint = NovaRedGlow,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
                             onClick = {
                                 viewModel.selectHistoricalSnapshot(if (isSelected) null else snap.snapshotKey)
@@ -323,14 +325,14 @@ fun WrappedScreen(
                 when {
                     uiState.isLoading || stats == null -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = dynamicPalette.primary)
+                            CircularProgressIndicator(color = brandAccent)
                         }
                     }
 
                     !stats.hasData -> {
                         WrappedEmptyStateCard(
                             periodRange = stats.periodRange,
-                            accentColor = dynamicPalette.primary,
+                            accentColor = brandAccent,
                             onSelectAllTime = { viewModel.selectPeriod(WrappedPeriod.ALL_TIME) },
                             onSelectThisMonth = { viewModel.selectPeriod(WrappedPeriod.THIS_MONTH) },
                             onClose = onBack
@@ -364,42 +366,49 @@ fun WrappedScreen(
                                     when (pageIndex) {
                                         0 -> StoryYearInMusicPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary,
+                                            accentColor = brandAccent,
                                             isActive = pagerState.currentPage == 0,
                                             replaySeed = replaySeed
                                         )
                                         1 -> StoryTopArtistPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary,
+                                            accentColor = brandAccent,
                                             isActive = pagerState.currentPage == 1,
                                             replaySeed = replaySeed
                                         )
                                         2 -> StoryTopSongsPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary,
+                                            accentColor = brandAccent,
                                             onPlaySong = viewModel::playSongFromWrapped
                                         )
                                         3 -> StoryTopAlbumsPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary
+                                            accentColor = brandAccent
                                         )
                                         4 -> StoryMusicTastePage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary
+                                            accentColor = brandAccent
                                         )
                                         5 -> StoryListeningHoursPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary,
+                                            accentColor = brandAccent,
                                             isActive = pagerState.currentPage == 5,
                                             replaySeed = replaySeed
                                         )
-                                        6 -> StoryPersonalityPage(
+                                        6 -> StoryMonthlyActivityPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary
+                                            accentColor = brandAccent,
+                                            glowColor = dynamicPalette.glow,
+                                            isActive = pagerState.currentPage == 6,
+                                            replaySeed = replaySeed
                                         )
-                                        7 -> StoryFinalSummaryPage(
+                                        7 -> StoryPersonalityPage(
                                             stats = stats,
-                                            accentColor = dynamicPalette.primary,
+                                            accentColor = brandAccent
+                                        )
+                                        8 -> StoryFinalSummaryPage(
+                                            stats = stats,
+                                            accentColor = brandAccent,
                                             isGeneratingImage = uiState.isGeneratingImage,
                                             onReplay = {
                                                 replaySeed++
@@ -658,7 +667,7 @@ private fun StoryYearInMusicPage(
             }
 
             Text(
-                text = "Verified real-time Media3 listening logs • 100% on-device",
+                text = "Verified real-time Media3 listening logs • Cloud-backed per account",
                 style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
                 color = Color.White.copy(alpha = 0.45f)
             )
@@ -1302,6 +1311,154 @@ private fun StoryListeningHoursPage(
 }
 
 @Composable
+private fun StoryMonthlyActivityPage(
+    stats: WrappedSummaryStats,
+    accentColor: Color,
+    glowColor: Color,
+    isActive: Boolean,
+    replaySeed: Int
+) {
+    val months = stats.monthlyActivity
+    val barGrowth by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.08f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        label = "monthly_bars_$replaySeed"
+    )
+    val peakMonth = months.maxByOrNull { it.totalListeningMs }
+    val avgMs = if (months.isNotEmpty()) months.sumOf { it.totalListeningMs } / months.size else 0L
+
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxSize(),
+        shape = RoundedCornerShape(32.dp),
+        accentTint = glowColor,
+        highlighted = true,
+        elevation = 16.dp,
+        contentPadding = PaddingValues(24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                StoryEyebrowBadge(text = "07 • MONTHLY ACTIVITY", accentColor = accentColor)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = peakMonth?.label ?: "Your Monthly Pulse",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.Black,
+                        fontSize = 30.sp
+                    ),
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (peakMonth != null) {
+                        "Your biggest listening month logged ${formatHoursAndMinutes(peakMonth.totalListeningMs)} across ${peakMonth.playCount} counted plays."
+                    } else {
+                        "No monthly breakdown was archived in this historical snapshot."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.74f)
+                )
+            }
+
+            if (months.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 14.dp, vertical = 18.dp)
+                ) {
+                    val maxMs = max(1L, months.maxOf { it.totalListeningMs })
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(168.dp)
+                        ) {
+                            val count = months.size.coerceAtLeast(1)
+                            val spacing = if (count > 8) 6.dp.toPx() else 10.dp.toPx()
+                            val barW = ((size.width - spacing * (count - 1)) / count).coerceAtLeast(10f)
+                            val maxH = size.height
+                            months.forEachIndexed { idx, month ->
+                                val ratio = (month.totalListeningMs.toFloat() / maxMs.toFloat()).coerceIn(0.05f, 1f)
+                                val barH = max(8f, maxH * ratio * barGrowth)
+                                val left = idx * (barW + spacing)
+                                val isPeak = peakMonth != null && month.monthKey == peakMonth.monthKey
+                                drawRoundRect(
+                                    brush = if (isPeak) {
+                                        Brush.verticalGradient(
+                                            colors = listOf(accentColor, glowColor.copy(alpha = 0.85f)),
+                                            startY = maxH - barH,
+                                            endY = maxH
+                                        )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.62f),
+                                                Color.White.copy(alpha = 0.20f)
+                                            ),
+                                            startY = maxH - barH,
+                                            endY = maxH
+                                        )
+                                    },
+                                    topLeft = Offset(left, maxH - barH),
+                                    size = Size(barW, barH),
+                                    cornerRadius = CornerRadius((barW / 2f).coerceAtMost(12.dp.toPx()))
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            months.forEach { month ->
+                                val isPeak = peakMonth != null && month.monthKey == peakMonth.monthKey
+                                Text(
+                                    text = month.shortLabel,
+                                    style = NovaMonoTelemetry.copy(
+                                        fontSize = if (months.size > 8) 8.sp else 9.5.sp,
+                                        fontWeight = if (isPeak) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isPeak) accentColor else Color.White.copy(alpha = 0.60f),
+                                    maxLines = 1,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                WrappedMiniStatTile(
+                    label = "ACTIVE MONTHS",
+                    value = "${months.size}",
+                    subtitle = "real logged months",
+                    modifier = Modifier.weight(1f)
+                )
+                WrappedMiniStatTile(
+                    label = "MONTHLY AVG",
+                    value = formatHoursAndMinutes(avgMs),
+                    subtitle = "active listening",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun StoryPersonalityPage(
     stats: WrappedSummaryStats,
     accentColor: Color
@@ -1323,7 +1480,7 @@ private fun StoryPersonalityPage(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                StoryEyebrowBadge(text = "07 • YOUR LISTENING PERSONALITY", accentColor = accentColor)
+                StoryEyebrowBadge(text = "08 • YOUR LISTENING PERSONALITY", accentColor = accentColor)
                 Spacer(modifier = Modifier.height(14.dp))
             }
 
@@ -1435,7 +1592,7 @@ private fun StoryFinalSummaryPage(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                StoryEyebrowBadge(text = "08 • YOUR NOVA SUMMARY", accentColor = accentColor)
+                StoryEyebrowBadge(text = "09 • YOUR NOVA SUMMARY", accentColor = accentColor)
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = stats.periodRange.displayTitle,

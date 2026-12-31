@@ -117,7 +117,7 @@ fun AppearanceSettingsPage(
                     NovaSwitchSettingRow(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "Dynamic Colors",
-                        subtitle = "Adapt controls and ambient glow to active album artwork",
+                        subtitle = "Adapt ambient background and glow to active album artwork",
                         checked = settings.dynamicColors,
                         onCheckedChange = viewModel::setDynamicColors
                     )

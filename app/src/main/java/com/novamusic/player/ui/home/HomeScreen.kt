@@ -517,7 +517,6 @@ private fun HomeFloatingHeader(
     onOpenSettings: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    val palette = LocalArtworkPalette.current
     val novaColors = LocalNovaColors.current
 
     Row(
@@ -530,7 +529,7 @@ private fun HomeFloatingHeader(
             modifier = Modifier.size(42.dp),
             shape = RoundedCornerShape(14.dp),
             highlighted = true,
-            accentTint = palette.primary,
+            accentTint = accent,
             elevation = 12.dp
         ) {
             Box(

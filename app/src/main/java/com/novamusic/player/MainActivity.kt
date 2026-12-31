@@ -62,7 +62,6 @@ import com.novamusic.player.ui.components.LiquidGlassSurface
 import com.novamusic.player.ui.components.NovaUpdateDialog
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaMusicTheme
-import com.novamusic.player.ui.theme.rememberArtworkPalette
 import com.novamusic.player.update.PushUpdatePayload
 import com.novamusic.player.update.UpdateWorkScheduler
 import kotlinx.coroutines.flow.first
@@ -121,21 +120,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val baseAccent = Color(settings.accentColor.hex)
-            val dynamicPalette = rememberArtworkPalette(
-                artworkUri = if (settings.dynamicColors) playerState.currentSong?.artworkUri else null,
-                fallbackAccent = baseAccent
-            )
-            val resolvedDynamicAccent = if (settings.dynamicColors && playerState.currentSong != null) {
-                dynamicPalette.primary
-            } else {
-                null
-            }
-
             NovaMusicTheme(
                 themeMode = settings.themeMode,
                 accentColor = settings.accentColor,
-                dynamicAccentColor = resolvedDynamicAccent
+                dynamicAccentColor = null
             ) {
                 val context = LocalContext.current
                 val permissionLauncher = rememberLauncherForActivityResult(

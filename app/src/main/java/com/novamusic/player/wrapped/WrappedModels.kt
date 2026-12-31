@@ -69,6 +69,15 @@ data class WrappedHourStat(
 )
 
 @Immutable
+data class WrappedMonthStat(
+    val monthKey: String, // e.g. "2026-04"
+    val label: String,    // e.g. "April 2026"
+    val shortLabel: String, // e.g. "Apr"
+    val totalListeningMs: Long,
+    val playCount: Int
+)
+
+@Immutable
 data class WrappedPersonality(
     val archetypeTitle: String,
     val badgeLabel: String,
@@ -95,6 +104,7 @@ data class WrappedSummaryStats(
     val hasReliableGenres: Boolean = false,
     val topGenres: List<WrappedGenreStat> = emptyList(),
     val hourlyActivity: List<WrappedHourStat> = emptyList(),
+    val monthlyActivity: List<WrappedMonthStat> = emptyList(),
     val peakHour: Int = 0,
     val peakWindowLabel: String = "",
     val mostActiveDayLabel: String = "",

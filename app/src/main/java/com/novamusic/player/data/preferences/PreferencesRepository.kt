@@ -80,6 +80,8 @@ data class AppSettings(
     val lastScanTimestampMs: Long = 0L,
     // Notifications
     val notificationsEnabled: Boolean = true,
+    val updateNotificationsEnabled: Boolean = true,
+    val broadcastNotificationsEnabled: Boolean = true,
     val lockScreenControls: Boolean = true,
     val showNotificationArtwork: Boolean = true,
     val notificationAppearance: NotificationAppearance = NotificationAppearance.ARTWORK_GLOW,
@@ -168,6 +170,8 @@ class PreferencesRepository(private val context: Context) {
         val LAST_SCAN_TIMESTAMP_MS = longPreferencesKey("last_scan_timestamp_ms")
 
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val UPDATE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("update_notifications_enabled")
+        val BROADCAST_NOTIFICATIONS_ENABLED = booleanPreferencesKey("broadcast_notifications_enabled")
         val LOCK_SCREEN_CONTROLS = booleanPreferencesKey("lock_screen_controls")
         val SHOW_NOTIFICATION_ARTWORK = booleanPreferencesKey("show_notification_artwork")
         val NOTIFICATION_APPEARANCE = stringPreferencesKey("notification_appearance")
@@ -304,6 +308,8 @@ class PreferencesRepository(private val context: Context) {
             highResArtwork = prefs[Keys.HIGH_RES_ARTWORK] ?: true,
             lastScanTimestampMs = prefs[Keys.LAST_SCAN_TIMESTAMP_MS] ?: 0L,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            updateNotificationsEnabled = prefs[Keys.UPDATE_NOTIFICATIONS_ENABLED] ?: true,
+            broadcastNotificationsEnabled = prefs[Keys.BROADCAST_NOTIFICATIONS_ENABLED] ?: true,
             lockScreenControls = prefs[Keys.LOCK_SCREEN_CONTROLS] ?: true,
             showNotificationArtwork = prefs[Keys.SHOW_NOTIFICATION_ARTWORK] ?: true,
             notificationAppearance = prefs[Keys.NOTIFICATION_APPEARANCE]?.let {
@@ -532,6 +538,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setUpdateNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.UPDATE_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setBroadcastNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BROADCAST_NOTIFICATIONS_ENABLED] = enabled }
     }
 
     suspend fun setLockScreenControls(enabled: Boolean) {

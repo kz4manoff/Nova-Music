@@ -125,7 +125,6 @@ import com.novamusic.player.ui.components.SongOptionsBottomSheet
 import com.novamusic.player.ui.components.TrackInfoDialog
 import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
 import com.novamusic.player.ui.components.shareAudioTrack
-import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedPrimary
@@ -470,7 +469,6 @@ private fun LibrarySlidingSegmentBar(
 ) {
     val tabs = LibraryTab.entries
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
-    val palette = LocalArtworkPalette.current
     val novaColors = LocalNovaColors.current
     val isLight = novaColors.isLight
     val accent = MaterialTheme.colorScheme.primary
@@ -511,9 +509,9 @@ private fun LibrarySlidingSegmentBar(
                     .background(
                         Brush.verticalGradient(
                             colors = if (isLight) {
-                                listOf(Color.White.copy(alpha = 0.95f), lerp(Color.White, palette.primary, 0.14f))
+                                listOf(Color.White.copy(alpha = 0.95f), lerp(Color.White, accent, 0.14f))
                             } else {
-                                listOf(lerp(Color.White, palette.glow, 0.2f).copy(alpha = 0.24f), palette.primary.copy(alpha = 0.10f))
+                                listOf(lerp(Color.White, accent, 0.2f).copy(alpha = 0.24f), accent.copy(alpha = 0.10f))
                             }
                         )
                     )

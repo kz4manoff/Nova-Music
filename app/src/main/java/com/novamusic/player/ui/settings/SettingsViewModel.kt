@@ -1,11 +1,13 @@
 package com.novamusic.player.ui.settings
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -421,6 +423,14 @@ class SettingsViewModel(
         viewModelScope.launch { preferences.setNotificationsEnabled(enabled) }
     }
 
+    fun setUpdateNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setUpdateNotificationsEnabled(enabled) }
+    }
+
+    fun setBroadcastNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setBroadcastNotificationsEnabled(enabled) }
+    }
+
     fun setLockScreenControls(enabled: Boolean) {
         viewModelScope.launch { preferences.setLockScreenControls(enabled) }
     }
@@ -431,6 +441,35 @@ class SettingsViewModel(
 
     fun setNotificationAppearance(appearance: NotificationAppearance) {
         viewModelScope.launch { preferences.setNotificationAppearance(appearance) }
+    }
+
+    fun areAppNotificationsEnabled(targetContext: Context = context): Boolean {
+        return NotificationManagerCompat.from(targetContext).areNotificationsEnabled()
+    }
+
+    fun isNotificationChannelEnabled(channelId: String, targetContext: Context = context): Boolean {
+        if (!NotificationManagerCompat.from(targetContext).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = targetContext.getSystemService(NotificationManager::class.java) ?: return true
+            val channel = nm.getNotificationChannel(channelId) ?: return true
+            return channel.importance != NotificationManager.IMPORTANCE_NONE
+        }
+        return true
+    }
+
+    fun openNotificationChannelSettings(activityContext: Context, channelId: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, activityContext.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { activityContext.startActivity(intent) }.onFailure {
+                openAppNotificationSettings(activityContext)
+            }
+        } else {
+            openAppNotificationSettings(activityContext)
+        }
     }
 
     fun openAppNotificationSettings(activityContext: Context) {

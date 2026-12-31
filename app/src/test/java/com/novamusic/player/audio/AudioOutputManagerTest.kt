@@ -109,4 +109,111 @@ class AudioOutputManagerTest {
             )
         )
     }
+
+    @Test
+    fun `resolvePreferredSystemRouteActiveId honors authoritative system route ids and addresses`() {
+        val speaker = AudioOutputDevice(
+            id = "sink_1",
+            audioDeviceId = 1,
+            name = "Phone Speaker",
+            type = AudioOutputType.PHONE_SPEAKER
+        )
+        val wired = AudioOutputDevice(
+            id = "sink_4",
+            audioDeviceId = 4,
+            name = "Wired Headphones",
+            type = AudioOutputType.WIRED_HEADPHONES
+        )
+        val btOne = AudioOutputDevice(
+            id = "sink_9",
+            audioDeviceId = 9,
+            name = "AirPods Pro",
+            type = AudioOutputType.BLUETOOTH_HEADPHONES,
+            address = "AA:BB:CC:11:22:33"
+        )
+        val btTwo = AudioOutputDevice(
+            id = "bt_DD:EE:FF:44:55:66",
+            audioDeviceId = null,
+            name = "Sony WH-1000XM5",
+            type = AudioOutputType.BLUETOOTH_HEADPHONES,
+            address = "DD:EE:FF:44:55:66",
+            isDirectSwitchSupported = false
+        )
+
+        // Authoritative Android route pointing at Phone Speaker wins over connected wired/BT
+        assertEquals(
+            "sink_1",
+            resolvePreferredSystemRouteActiveId(
+                devices = listOf(speaker, wired, btOne),
+                userPreferredDeviceId = null,
+                systemRouteTypeHint = AudioOutputType.WIRED_HEADPHONES,
+                systemActiveAudioDeviceIds = setOf(1)
+            )
+        )
+
+        // Switching between two connected Bluetooth devices via activeBluetoothAddress
+        assertEquals(
+            "bt_DD:EE:FF:44:55:66",
+            resolvePreferredSystemRouteActiveId(
+                devices = listOf(speaker, btOne, btTwo),
+                userPreferredDeviceId = null,
+                systemRouteTypeHint = AudioOutputType.BLUETOOTH_HEADPHONES,
+                activeBluetoothAddress = "dd:ee:ff:44:55:66"
+            )
+        )
+
+        // System active address matches case-insensitively
+        assertEquals(
+            "bt_DD:EE:FF:44:55:66",
+            resolvePreferredSystemRouteActiveId(
+                devices = listOf(speaker, btOne, btTwo),
+                userPreferredDeviceId = null,
+                systemRouteTypeHint = null,
+                systemActiveAddresses = setOf("DD:EE:FF:44:55:66")
+            )
+        )
+
+        // Disconnected device is never chosen as active even if referenced by preference or sink ID
+        val disconnectedBt = btOne.copy(isConnected = false)
+        assertEquals(
+            "sink_1",
+            resolvePreferredSystemRouteActiveId(
+                devices = listOf(speaker, disconnectedBt),
+                userPreferredDeviceId = "sink_9",
+                systemRouteTypeHint = AudioOutputType.BLUETOOTH_HEADPHONES,
+                systemActiveAudioDeviceIds = setOf(9)
+            )
+        )
+    }
+
+    @Test
+    fun `shouldReleaseManualOverrideOnExternalRouteChange respects grace period`() {
+        // Immediate callback echo right after user tap is ignored
+        assertFalse(
+            shouldReleaseManualOverrideOnExternalRouteChange(
+                userPreferredDeviceId = "sink_1",
+                previousSystemRouteKey = "api33_9",
+                newSystemRouteKey = "api33_1",
+                msSinceUserSelection = 200L
+            )
+        )
+        // Later external switch from system media output switcher clears override
+        assertTrue(
+            shouldReleaseManualOverrideOnExternalRouteChange(
+                userPreferredDeviceId = "sink_1",
+                previousSystemRouteKey = "api33_1",
+                newSystemRouteKey = "api33_9",
+                msSinceUserSelection = 2_000L
+            )
+        )
+        // Unchanged route key does not clear override
+        assertFalse(
+            shouldReleaseManualOverrideOnExternalRouteChange(
+                userPreferredDeviceId = "sink_1",
+                previousSystemRouteKey = "api33_1",
+                newSystemRouteKey = "api33_1",
+                msSinceUserSelection = 5_000L
+            )
+        )
+    }
 }

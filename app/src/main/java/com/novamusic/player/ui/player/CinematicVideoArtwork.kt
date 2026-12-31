@@ -1,6 +1,7 @@
 package com.novamusic.player.ui.player
 
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -36,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -45,6 +47,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.novamusic.player.R
 import com.novamusic.player.audio.VideoArtworkStore
 import com.novamusic.player.ui.components.LiquidGlassArtwork
 import com.novamusic.player.ui.components.LocalReducedMotion
@@ -75,7 +78,10 @@ fun CinematicVideoArtwork(
     val lifecycleOwner = LocalLifecycleOwner.current
     val reducedMotion = LocalReducedMotion.current
 
-    val storedUrl = remember(trackKey) { VideoArtworkStore.getUrlForTrack(context, trackKey) }
+    val storeVersion by VideoArtworkStore.version.collectAsStateWithLifecycle()
+    val storedUrl = remember(trackKey, storeVersion) {
+        VideoArtworkStore.getUrlForTrack(context, trackKey)
+    }
     val resolvedUrl = remember(videoArtworkUrl, storedUrl, reducedMotion) {
         if (reducedMotion) null else VideoArtworkStore.resolveValidUrl(videoArtworkUrl, storedUrl)
     }
@@ -121,6 +127,12 @@ fun CinematicVideoArtwork(
                 when (playbackState) {
                     Player.STATE_BUFFERING -> isVideoLoading = true
                     Player.STATE_READY -> isVideoLoading = false
+                    Player.STATE_ENDED -> {
+                        if (isPlaying && showVideo && !hasVideoError) {
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.playWhenReady = true
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -134,6 +146,10 @@ fun CinematicVideoArtwork(
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
             exoPlayer.release()
         }
     }
@@ -204,7 +220,9 @@ fun CinematicVideoArtwork(
                     .fillMaxSize()
                     .alpha(videoAlpha),
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    val view = LayoutInflater.from(ctx)
+                        .inflate(R.layout.player_view_texture, null, false) as PlayerView
+                    view.apply {
                         useController = false
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -219,6 +237,9 @@ fun CinematicVideoArtwork(
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 }
             )
 

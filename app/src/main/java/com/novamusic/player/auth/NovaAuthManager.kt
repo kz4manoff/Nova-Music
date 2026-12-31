@@ -353,6 +353,7 @@ class NovaAuthManager(
         entitlementRepository.resetToFree()
         cloudSyncRepository.resetState()
         rewardsRepository?.resetState()
+        onAuthUidChanged?.invoke(null)
         _uiState.value = _uiState.value.copy(
             isLoading = false,
             userProfile = null,

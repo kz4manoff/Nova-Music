@@ -318,6 +318,19 @@ object CloudStatsModels {
         }
         obj.put("topGenres", genresArr)
 
+        val monthsArr = JSONArray()
+        stats.monthlyActivity.forEach {
+            monthsArr.put(
+                JSONObject()
+                    .put("monthKey", it.monthKey)
+                    .put("label", it.label)
+                    .put("shortLabel", it.shortLabel)
+                    .put("totalListeningMs", it.totalListeningMs)
+                    .put("playCount", it.playCount)
+            )
+        }
+        obj.put("monthlyActivity", monthsArr)
+
         return obj.toString()
     }
 
@@ -397,6 +410,22 @@ object CloudStatsModels {
                     )
                 }
             }
+            val months = mutableListOf<WrappedMonthStat>()
+            val monthsArr = obj.optJSONArray("monthlyActivity")
+            if (monthsArr != null) {
+                for (i in 0 until monthsArr.length()) {
+                    val m = monthsArr.optJSONObject(i) ?: continue
+                    months.add(
+                        WrappedMonthStat(
+                            monthKey = m.optString("monthKey"),
+                            label = m.optString("label"),
+                            shortLabel = m.optString("shortLabel"),
+                            totalListeningMs = m.optLong("totalListeningMs"),
+                            playCount = m.optInt("playCount")
+                        )
+                    )
+                }
+            }
             WrappedSummaryStats(
                 periodRange = range,
                 hasData = obj.optBoolean("hasData", snapshot.totalListeningMs > 0L),
@@ -414,6 +443,7 @@ object CloudStatsModels {
                 topAlbums = albums,
                 hasReliableGenres = obj.optBoolean("hasReliableGenres"),
                 topGenres = genres,
+                monthlyActivity = months,
                 peakHour = obj.optInt("peakHour"),
                 peakWindowLabel = obj.optString("peakWindowLabel"),
                 mostActiveDayLabel = obj.optString("mostActiveDayLabel"),

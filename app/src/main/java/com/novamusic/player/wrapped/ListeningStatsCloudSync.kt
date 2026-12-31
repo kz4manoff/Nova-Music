@@ -61,53 +61,164 @@ class ListeningStatsCloudSyncManager(
             // 1. Safely adopt legacy pre-sign-in local rows (ownerUid == '') once without touching other UIDs.
             val adoptedCount = listeningDao.adoptLegacyUnownedEvents(requestedUid)
 
-            // 2. Push unsynced local listening events in bounded batches
-            val unsyncedEvents = listeningDao.getUnsyncedEventsForUid(requestedUid, limit = 200)
-            val pushedIds = mutableListOf<String>()
-            for (ev in unsyncedEvents) {
-                if (auth.currentUser?.uid != requestedUid) break
-                if (!NovaCloudPaths.isValidDocId(ev.sessionId)) continue
-                val docRef = db.document(NovaCloudPaths.listeningEventDoc(requestedUid, ev.sessionId))
-                docRef.set(
-                    hashMapOf(
-                        "uid" to requestedUid,
-                        "sessionId" to ev.sessionId,
-                        "songId" to ev.songId,
-                        "trackKey" to ev.trackKey.take(240),
-                        "title" to ev.title.take(200),
-                        "artist" to ev.artist.take(200),
-                        "album" to ev.album.take(200),
-                        "albumId" to ev.albumId,
-                        "genre" to ev.genre.take(80),
-                        "artworkUri" to ev.artworkUri.take(500),
-                        "trackDurationMs" to ev.trackDurationMs.coerceAtLeast(0L),
-                        "listenedMs" to ev.listenedMs.coerceIn(0L, 86_400_000L),
-                        "startedAtMs" to ev.startedAtMs.coerceAtLeast(0L),
-                        "endedAtMs" to ev.endedAtMs.coerceAtLeast(ev.startedAtMs),
-                        "localYear" to ev.localYear,
-                        "localMonth" to ev.localMonth.coerceIn(1, 12),
-                        "localDayKey" to ev.localDayKey,
-                        "hourOfDay" to ev.hourOfDay.coerceIn(0, 23),
-                        "countedPlay" to ev.countedPlay,
-                        "completed" to ev.completed,
-                        "skipped" to ev.skipped,
-                        "deviceId" to ev.deviceId.take(80),
-                        "updatedAtMs" to maxOf(ev.updatedAtMs, now)
-                    ),
-                    SetOptions.merge()
-                ).await()
-                pushedIds.add(ev.sessionId)
+            // 2. Push ALL unsynced local listening events in bounded batches using a
+            //    transactional max(listenedMs) merge so multi-device syncs and retries
+            //    never downgrade duration or overwrite another account's records.
+            var pushedTotal = 0
+            while (auth.currentUser?.uid == requestedUid) {
+                val unsyncedEvents = listeningDao.getUnsyncedEventsForUid(requestedUid, limit = 200)
+                if (unsyncedEvents.isEmpty()) break
+                val pushedIds = mutableListOf<String>()
+                var skippedInBatch = 0
+                for (ev in unsyncedEvents) {
+                    if (auth.currentUser?.uid != requestedUid) {
+                        return@withContext CloudStatsSyncResult(
+                            syncedEventsCount = pushedTotal + pushedIds.size,
+                            adoptedLegacyCount = adoptedCount,
+                            success = false,
+                            errorMessage = "Signed-in account changed."
+                        )
+                    }
+                    if (!NovaCloudPaths.isValidDocId(ev.sessionId)) {
+                        // Mark invalid legacy IDs skipped so the loop cannot stall on them.
+                        skippedInBatch++
+                        continue
+                    }
+                    val docRef = db.document(NovaCloudPaths.listeningEventDoc(requestedUid, ev.sessionId))
+                    val safeSongId = ev.songId.coerceAtLeast(0L)
+                    val safeAlbumId = ev.albumId.coerceAtLeast(0L)
+                    val safeListenedMs = ev.listenedMs.coerceIn(0L, 86_400_000L)
+                    val safeStartedAtMs = ev.startedAtMs.coerceAtLeast(0L)
+                    val safeEndedAtMs = ev.endedAtMs.coerceAtLeast(safeStartedAtMs)
+                    val safeDurationMs = ev.trackDurationMs.coerceIn(0L, 86_400_000L)
+                    val mergedWithOwnerOk = db.runTransaction { tx ->
+                        val existing = tx.get(docRef)
+                        if (existing.exists()) {
+                            val existingUid = existing.getString("uid")
+                            if (!existingUid.isNullOrBlank() && existingUid != requestedUid) {
+                                return@runTransaction false
+                            }
+                            val mergedListenedMs = maxOf(
+                                (existing.getLong("listenedMs") ?: 0L).coerceIn(0L, 86_400_000L),
+                                safeListenedMs
+                            )
+                            val existingStart = existing.getLong("startedAtMs") ?: safeStartedAtMs
+                            val mergedStartedAtMs = minOf(existingStart.coerceAtLeast(0L), safeStartedAtMs)
+                            val mergedEndedAtMs = maxOf(
+                                existing.getLong("endedAtMs") ?: 0L,
+                                safeEndedAtMs,
+                                mergedStartedAtMs
+                            )
+                            val mergedDurationMs = maxOf(
+                                (existing.getLong("trackDurationMs") ?: 0L).coerceIn(0L, 86_400_000L),
+                                safeDurationMs
+                            )
+                            val mergedCounted = (existing.getBoolean("countedPlay") ?: false) || ev.countedPlay
+                            val mergedCompleted = (existing.getBoolean("completed") ?: false) || ev.completed
+                            val mergedSkipped = if (mergedCompleted) false else ((existing.getBoolean("skipped") ?: false) || ev.skipped)
+                            val mergedUpdatedAt = maxOf(existing.getLong("updatedAtMs") ?: 0L, ev.updatedAtMs, now)
+
+                            tx.set(
+                                docRef,
+                                hashMapOf(
+                                    "uid" to requestedUid,
+                                    "sessionId" to ev.sessionId,
+                                    "songId" to safeSongId,
+                                    "trackKey" to ev.trackKey.ifBlank { existing.getString("trackKey").orEmpty() }.take(240),
+                                    "title" to ev.title.ifBlank { existing.getString("title").orEmpty() }.take(200),
+                                    "artist" to ev.artist.ifBlank { existing.getString("artist").orEmpty() }.take(200),
+                                    "album" to ev.album.ifBlank { existing.getString("album").orEmpty() }.take(200),
+                                    "albumId" to if (safeAlbumId != 0L) safeAlbumId else (existing.getLong("albumId") ?: 0L).coerceAtLeast(0L),
+                                    "genre" to ev.genre.ifBlank { existing.getString("genre").orEmpty() }.take(80),
+                                    "artworkUri" to ev.artworkUri.ifBlank { existing.getString("artworkUri").orEmpty() }.take(500),
+                                    "trackDurationMs" to mergedDurationMs,
+                                    "listenedMs" to mergedListenedMs,
+                                    "startedAtMs" to mergedStartedAtMs,
+                                    "endedAtMs" to mergedEndedAtMs,
+                                    "localYear" to ev.localYear.coerceIn(2000, 2100),
+                                    "localMonth" to ev.localMonth.coerceIn(1, 12),
+                                    "localDayKey" to ev.localDayKey.coerceIn(20000101, 21001231),
+                                    "hourOfDay" to ev.hourOfDay.coerceIn(0, 23),
+                                    "countedPlay" to mergedCounted,
+                                    "completed" to mergedCompleted,
+                                    "skipped" to mergedSkipped,
+                                    "deviceId" to ev.deviceId.ifBlank { existing.getString("deviceId").orEmpty() }.take(80),
+                                    "updatedAtMs" to mergedUpdatedAt
+                                ),
+                                SetOptions.merge()
+                            )
+                        } else {
+                            tx.set(
+                                docRef,
+                                hashMapOf(
+                                    "uid" to requestedUid,
+                                    "sessionId" to ev.sessionId,
+                                    "songId" to safeSongId,
+                                    "trackKey" to ev.trackKey.take(240),
+                                    "title" to ev.title.take(200),
+                                    "artist" to ev.artist.take(200),
+                                    "album" to ev.album.take(200),
+                                    "albumId" to safeAlbumId,
+                                    "genre" to ev.genre.take(80),
+                                    "artworkUri" to ev.artworkUri.take(500),
+                                    "trackDurationMs" to safeDurationMs,
+                                    "listenedMs" to safeListenedMs,
+                                    "startedAtMs" to safeStartedAtMs,
+                                    "endedAtMs" to safeEndedAtMs,
+                                    "localYear" to ev.localYear.coerceIn(2000, 2100),
+                                    "localMonth" to ev.localMonth.coerceIn(1, 12),
+                                    "localDayKey" to ev.localDayKey.coerceIn(20000101, 21001231),
+                                    "hourOfDay" to ev.hourOfDay.coerceIn(0, 23),
+                                    "countedPlay" to ev.countedPlay,
+                                    "completed" to ev.completed,
+                                    "skipped" to ev.skipped,
+                                    "deviceId" to ev.deviceId.take(80),
+                                    "updatedAtMs" to maxOf(ev.updatedAtMs, now)
+                                )
+                            )
+                        }
+                        true
+                    }.await()
+                    if (mergedWithOwnerOk) {
+                        pushedIds.add(ev.sessionId)
+                    } else {
+                        skippedInBatch++
+                    }
+                }
+                if (pushedIds.isNotEmpty()) {
+                    listeningDao.markEventsSynced(requestedUid, pushedIds)
+                    pushedTotal += pushedIds.size
+                }
+                // Stop looping if no progress was made in this batch (prevents infinite loops).
+                if (pushedIds.isEmpty() || unsyncedEvents.size < 200 || (pushedIds.isEmpty() && skippedInBatch > 0)) {
+                    break
+                }
             }
-            if (pushedIds.isNotEmpty()) {
-                listeningDao.markEventsSynced(requestedUid, pushedIds)
+
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
             }
 
             // 3. Restore all cloud listening events for reinstall & multi-device sync
             val cloudEventsSnap = db.collection(NovaCloudPaths.listeningEventsCollection(requestedUid))
                 .get()
                 .await()
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
+            }
             var restoredEventsCount = 0
             for (doc in cloudEventsSnap.documents) {
+                if (auth.currentUser?.uid != requestedUid) break
                 val docUid = doc.getString("uid")
                 if (docUid != null && docUid != requestedUid) continue
                 val sessionId = doc.getString("sessionId") ?: doc.id
@@ -142,6 +253,16 @@ class ListeningStatsCloudSyncManager(
                 restoredEventsCount++
             }
 
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    restoredEventsCount = restoredEventsCount,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
+            }
+
             // 4. Recompute authoritative lifetime + daily/monthly/yearly + track/artist/album/genre rollups
             val allUserEvents = listeningDao.getEventsBetweenForUid(requestedUid, 0L, Long.MAX_VALUE)
             val (lifetime, periods) = CloudStatsModels.computeRollups(allUserEvents)
@@ -167,7 +288,18 @@ class ListeningStatsCloudSyncManager(
                 SetOptions.merge()
             ).await()
 
-            for (period in periods.take(120)) {
+            val prioritizedPeriods = periods.sortedWith(
+                compareByDescending<CloudStatsModels.PeriodRollup> {
+                    when (it.periodType) {
+                        "year" -> 3
+                        "month" -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.periodKey }
+            ).take(120)
+
+            for (period in prioritizedPeriods) {
+                if (auth.currentUser?.uid != requestedUid) break
                 if (!NovaCloudPaths.isValidDocId(period.periodKey)) continue
                 db.document(NovaCloudPaths.listeningPeriodDoc(requestedUid, period.periodKey)).set(
                     hashMapOf(
@@ -187,9 +319,20 @@ class ListeningStatsCloudSyncManager(
                 ).await()
             }
 
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    restoredEventsCount = restoredEventsCount,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
+            }
+
             // 5. Generate & upload current historical Wrapped snapshots
             val syncedSnapshotKeys = mutableListOf<String>()
             for (period in WrappedPeriod.entries) {
+                if (auth.currentUser?.uid != requestedUid) break
                 val range = WrappedAnalyticsEngine.buildPeriodRange(period, now)
                 val inRange = allUserEvents.filter { it.startedAtMs in range.startMs..range.endMs }
                 if (inRange.isEmpty()) continue
@@ -231,12 +374,34 @@ class ListeningStatsCloudSyncManager(
                 syncedSnapshotKeys.add(snapshotKey)
             }
 
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    restoredEventsCount = restoredEventsCount,
+                    syncedSnapshotsCount = syncedSnapshotKeys.size,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
+            }
+
             // 6. Restore historical Wrapped snapshots from cloud into Room cache
             val cloudSnaps = db.collection(NovaCloudPaths.wrappedSnapshotsCollection(requestedUid))
                 .get()
                 .await()
+            if (auth.currentUser?.uid != requestedUid) {
+                return@withContext CloudStatsSyncResult(
+                    syncedEventsCount = pushedTotal,
+                    restoredEventsCount = restoredEventsCount,
+                    syncedSnapshotsCount = syncedSnapshotKeys.size,
+                    adoptedLegacyCount = adoptedCount,
+                    success = false,
+                    errorMessage = "Signed-in account changed."
+                )
+            }
             var restoredSnapshotsCount = 0
             for (doc in cloudSnaps.documents) {
+                if (auth.currentUser?.uid != requestedUid) break
                 val docUid = doc.getString("uid")
                 if (docUid != null && docUid != requestedUid) continue
                 val snapshotKey = doc.getString("snapshotKey") ?: doc.id
@@ -260,7 +425,7 @@ class ListeningStatsCloudSyncManager(
             }
 
             CloudStatsSyncResult(
-                syncedEventsCount = pushedIds.size,
+                syncedEventsCount = pushedTotal,
                 restoredEventsCount = restoredEventsCount,
                 syncedSnapshotsCount = syncedSnapshotKeys.size,
                 restoredSnapshotsCount = restoredSnapshotsCount,

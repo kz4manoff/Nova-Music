@@ -66,6 +66,20 @@ fun HeadphonesSettingsPage(
 
     val externalDevices = routingState.devices.filter { it.type.isExternal }
     val activeDevice = routingState.activeDevice
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        viewModel.refreshAudioDevices()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAudioDevices()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     NovaSettingsSubpageScaffold(
         title = "Headphones",

@@ -1,5 +1,9 @@
 package com.novamusic.player.ui.player
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -67,12 +71,17 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.novamusic.player.audio.VideoArtworkStore
 import com.novamusic.player.data.model.ArtworkStyle
 import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioOutputDevice
@@ -168,6 +178,7 @@ fun NowPlayingScreen(
     var showSleepDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var showVideoDialog by remember { mutableStateOf(false) }
     var verticalDragOffset by remember { mutableFloatStateOf(0f) }
     var artworkSwipeDirection by remember { mutableStateOf(SwipeDirection.NONE) }
 
@@ -378,7 +389,7 @@ fun NowPlayingScreen(
                             Icon(
                                 imageVector = Icons.Rounded.QueueMusic,
                                 contentDescription = null,
-                                tint = palette.primary,
+                                tint = accent,
                                 modifier = Modifier.size(44.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
@@ -544,6 +555,12 @@ fun NowPlayingScreen(
     }
 
     if (showOptionsMenu) {
+        val currentTrackKey = song?.let { VideoArtworkStore.buildTrackKey(it.id, it.externalId) }
+        val videoStoreVersion by VideoArtworkStore.version.collectAsStateWithLifecycle()
+        val hasVideoBg = remember(currentTrackKey, song?.videoArtworkUrl, videoStoreVersion) {
+            val stored = currentTrackKey?.let { VideoArtworkStore.getUrlForTrack(context, it) }
+            VideoArtworkStore.resolveValidUrl(song?.videoArtworkUrl, stored) != null
+        }
         PlayerOptionsBottomSheet(
             song = song,
             audioInfo = currentAudioInfo,
@@ -554,6 +571,7 @@ fun NowPlayingScreen(
             sleepTimerState = playerState.sleepTimer,
             artworkStyle = artworkStyle,
             highResArtwork = highResArtwork,
+            hasVideoBackground = hasVideoBg,
             onDismiss = { showOptionsMenu = false },
             onToggleFavorite = { song?.let { viewModel.toggleFavorite(it.id) } },
             onPlayNext = { song?.let(viewModel::playNext) },
@@ -568,7 +586,15 @@ fun NowPlayingScreen(
             onOpenAudioOutput = { showOutputSheet = true },
             onOpenEqualizer = onOpenEqualizer,
             onOpenSleepTimer = { showSleepDialog = true },
-            onSelectArtworkStyle = viewModel::setArtworkStyle
+            onSelectArtworkStyle = viewModel::setArtworkStyle,
+            onOpenVideoBackground = { showVideoDialog = true }
+        )
+    }
+
+    if (showVideoDialog && song != null) {
+        VideoBackgroundDialog(
+            song = song,
+            onDismiss = { showVideoDialog = false }
         )
     }
 
@@ -756,7 +782,7 @@ private fun ArtworkShowcase(
         when (artworkStyle) {
             ArtworkStyle.ROUNDED_CARD -> {
                 CinematicVideoArtwork(
-                    trackKey = "${song.id}_${song.externalId.orEmpty()}",
+                    trackKey = VideoArtworkStore.buildTrackKey(song.id, song.externalId),
                     artworkUri = song.artworkUri,
                     videoArtworkUrl = song.videoArtworkUrl,
                     contentDescription = song.album,
@@ -875,7 +901,7 @@ private fun ArtworkShowcase(
                         )
                     }
                     CinematicVideoArtwork(
-                        trackKey = "${song.id}_${song.externalId.orEmpty()}",
+                        trackKey = VideoArtworkStore.buildTrackKey(song.id, song.externalId),
                         artworkUri = song.artworkUri,
                         videoArtworkUrl = song.videoArtworkUrl,
                         contentDescription = song.album,
@@ -897,13 +923,17 @@ private fun ArtworkShowcase(
                     contentPadding = PaddingValues(8.dp)
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        LiquidGlassArtwork(
+                        CinematicVideoArtwork(
+                            trackKey = VideoArtworkStore.buildTrackKey(song.id, song.externalId),
                             artworkUri = song.artworkUri,
+                            videoArtworkUrl = song.videoArtworkUrl,
                             contentDescription = song.album,
-                            modifier = Modifier.fillMaxSize(),
+                            isPlaying = isPlaying,
                             shape = RoundedCornerShape(18.dp),
                             shadowElevation = 14.dp,
-                            highRes = highRes
+                            glowTint = palette.glow,
+                            highRes = highRes,
+                            modifier = Modifier.fillMaxSize()
                         )
                         if (song.fileExtension.isNotBlank()) {
                             Box(
@@ -1569,3 +1599,123 @@ private fun NovaProQuickAccessButton(
     }
 }
 
+@Composable
+private fun VideoBackgroundDialog(
+    song: Song,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val novaColors = LocalNovaColors.current
+    val trackKey = remember(song.id, song.externalId) {
+        VideoArtworkStore.buildTrackKey(song.id, song.externalId)
+    }
+    val initialUrl = remember(trackKey) {
+        VideoArtworkStore.getUrlForTrack(context, trackKey).orEmpty()
+    }
+    var urlInput by remember(trackKey) { mutableStateOf(initialUrl) }
+    var errorMessage by remember(trackKey) { mutableStateOf<String?>(null) }
+
+    val pickVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val saved = VideoArtworkStore.setUrlForTrack(context, trackKey, uri.toString())
+            if (saved) {
+                onDismiss()
+            } else {
+                errorMessage = "Could not save that local video."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = novaColors.elevatedSurface,
+        title = {
+            Text(
+                text = "Video Background",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Attach a looping muted video for \"${song.title}\". Pick a local video file or paste a direct https:// link (.mp4, .webm, .m4v, .mov, .m3u8). Audio always plays uninterrupted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = { pickVideoLauncher.launch(arrayOf("video/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Pick Local Video File")
+                }
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = {
+                        urlInput = it
+                        errorMessage = null
+                    },
+                    label = { Text("Direct Video URL (optional)") },
+                    placeholder = { Text("https://.../loop.mp4") },
+                    singleLine = true,
+                    isError = errorMessage != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (initialUrl.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            VideoArtworkStore.setUrlForTrack(context, trackKey, null)
+                            onDismiss()
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(
+                            text = "Remove Current Video",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = urlInput.trim()
+                    if (trimmed.isEmpty()) {
+                        VideoArtworkStore.setUrlForTrack(context, trackKey, null)
+                        onDismiss()
+                    } else {
+                        val reason = VideoArtworkStore.validateUrlError(trimmed)
+                        if (reason != null) {
+                            errorMessage = reason
+                        } else {
+                            VideoArtworkStore.setUrlForTrack(context, trackKey, trimmed)
+                            onDismiss()
+                        }
+                    }
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}

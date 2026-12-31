@@ -150,7 +150,7 @@ fun AboutScreen(
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(32.dp),
                     highlighted = true,
-                    accentTint = palette.primary.copy(alpha = 0.14f),
+                    accentTint = accent.copy(alpha = 0.14f),
                     elevation = 20.dp,
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp)
                 ) {

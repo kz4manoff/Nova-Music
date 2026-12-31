@@ -430,7 +430,7 @@ fun LiquidGlassSurface(
 ) {
     val novaColors = LocalNovaColors.current
     val palette = LocalArtworkPalette.current
-    val accent = accentTint ?: palette.primary
+    val accent = accentTint ?: MaterialTheme.colorScheme.primary
     val isLight = novaColors.isLight
     val api31Boost = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 1f else 1.15f
     val hapticEnabled = LocalHapticEnabled.current
@@ -654,7 +654,7 @@ fun LiquidGlassButton(
             colors = listOf(
                 lerp(accent, Color.White, 0.24f).copy(alpha = if (enabled) 0.96f else 0.42f),
                 accent.copy(alpha = if (enabled) 0.96f else 0.42f),
-                lerp(accent, palette.secondary, 0.28f).copy(alpha = if (enabled) 0.96f else 0.42f)
+                lerp(accent, MaterialTheme.colorScheme.secondary, 0.28f).copy(alpha = if (enabled) 0.96f else 0.42f)
             )
         )
     } else {

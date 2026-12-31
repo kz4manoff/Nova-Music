@@ -295,6 +295,25 @@ object WrappedAnalyticsEngine {
         val mostActiveDayLabel = DayOfWeek.of(peakDowValue)
             .getDisplayName(TextStyle.FULL, Locale.getDefault())
 
+        // Real Monthly Activity Breakdown (only actual months containing listening events)
+        val monthKeyFmt = DateTimeFormatter.ofPattern("yyyy-MM", Locale.US)
+        val monthLabelFmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+        val monthShortFmt = DateTimeFormatter.ofPattern("MMM", Locale.getDefault())
+        val monthlyActivity = inRange
+            .groupBy { YearMonth.from(Instant.ofEpochMilli(it.startedAtMs).atZone(zoneId)) }
+            .entries
+            .sortedBy { it.key }
+            .takeLast(12)
+            .map { (ym, monthEvents) ->
+                WrappedMonthStat(
+                    monthKey = ym.format(monthKeyFmt),
+                    label = ym.format(monthLabelFmt),
+                    shortLabel = ym.format(monthShortFmt),
+                    totalListeningMs = monthEvents.sumOf { it.listenedMs.coerceAtLeast(0L) },
+                    playCount = monthEvents.count { it.countedPlay }
+                )
+            }
+
         // Streaks & Active Days
         val distinctDays = inRange
             .mapNotNull { parseLocalDayKey(it.localDayKey) }
@@ -337,6 +356,7 @@ object WrappedAnalyticsEngine {
             hasReliableGenres = topGenres.isNotEmpty(),
             topGenres = topGenres,
             hourlyActivity = hourlyActivity,
+            monthlyActivity = monthlyActivity,
             peakHour = peakHour,
             peakWindowLabel = peakWindowLabel,
             mostActiveDayLabel = mostActiveDayLabel,

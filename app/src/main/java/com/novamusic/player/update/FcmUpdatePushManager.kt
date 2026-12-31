@@ -387,7 +387,12 @@ class FcmUpdatePushManager(
                         Log.d(TAG, "Suppressed duplicate/stale update push: ${decision.reason}")
                     }
                     is PushDedupeDecision.ShowNotification -> {
-                        if (notifier.canPostNotifications()) {
+                        if (!settings.updateNotificationsEnabled) {
+                            Log.i(
+                                TAG,
+                                "Update push v${decision.payload.versionName} suppressed: disabled in Nova Notification settings."
+                            )
+                        } else if (notifier.canPostNotifications()) {
                             val posted = notifier.showUpdateAvailableNotification(decision.config)
                             if (posted) {
                                 preferencesRepository.recordUpdateNotificationPosted(
@@ -416,7 +421,12 @@ class FcmUpdatePushManager(
         ) ?: return null
 
         messageLock.withLock {
-            val lastBroadcastId = preferencesRepository.appSettings.first().lastBroadcastMessageId
+            val currentSettings = preferencesRepository.appSettings.first()
+            if (!currentSettings.broadcastNotificationsEnabled) {
+                Log.i(TAG, "Broadcast notification suppressed: disabled in Nova Notification settings.")
+                return null
+            }
+            val lastBroadcastId = currentSettings.lastBroadcastMessageId
             if (!broadcastPayload.dedupeKey.isNullOrBlank() && broadcastPayload.dedupeKey == lastBroadcastId) {
                 Log.d(TAG, "Suppressed duplicate broadcast notification ${broadcastPayload.dedupeKey}")
                 return null

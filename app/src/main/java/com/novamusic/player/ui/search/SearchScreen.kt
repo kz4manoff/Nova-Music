@@ -54,7 +54,6 @@ import com.novamusic.player.ui.components.TrackInfoDialog
 import com.novamusic.player.ui.components.rememberDeletePermissionLauncher
 import com.novamusic.player.ui.components.shareAudioTrack
 import com.novamusic.player.ui.library.LibraryViewModel
-import com.novamusic.player.ui.theme.LocalArtworkPalette
 
 @Composable
 fun SearchScreen(
@@ -70,7 +69,6 @@ fun SearchScreen(
     val selectedTrackInfo by viewModel.selectedTrackInfo.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val palette = LocalArtworkPalette.current
     val accent = MaterialTheme.colorScheme.primary
 
     var optionsSong by remember { mutableStateOf<Song?>(null) }
@@ -289,7 +287,7 @@ fun SearchScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                tint = palette.primary.copy(alpha = 0.7f),
+                                tint = accent.copy(alpha = 0.7f),
                                 modifier = Modifier.size(38.dp)
                             )
                             Spacer(modifier = Modifier.height(10.dp))

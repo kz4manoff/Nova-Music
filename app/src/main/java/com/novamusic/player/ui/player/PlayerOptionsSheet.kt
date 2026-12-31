@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -94,6 +95,7 @@ fun PlayerOptionsBottomSheet(
     sleepTimerState: SleepTimerState,
     artworkStyle: ArtworkStyle,
     highResArtwork: Boolean,
+    hasVideoBackground: Boolean = false,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
@@ -108,7 +110,8 @@ fun PlayerOptionsBottomSheet(
     onOpenAudioOutput: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    onSelectArtworkStyle: (ArtworkStyle) -> Unit
+    onSelectArtworkStyle: (ArtworkStyle) -> Unit,
+    onOpenVideoBackground: () -> Unit = {}
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val novaColors = LocalNovaColors.current
@@ -396,6 +399,22 @@ fun PlayerOptionsBottomSheet(
                                 }
                             }
                         }
+                    }
+                    if (song != null) {
+                        NovaSheetDivider()
+                        NovaSheetActionRow(
+                            icon = Icons.Rounded.VideoLibrary,
+                            title = "Video Background",
+                            subtitle = if (hasVideoBackground) {
+                                "Custom looping motion artwork attached to this track"
+                            } else {
+                                "Attach a local video or direct HTTPS clip for this track"
+                            },
+                            trailingBadge = if (hasVideoBackground) "Active" else "Add",
+                            highlighted = hasVideoBackground,
+                            showChevron = true,
+                            onClick = { runSingleAction(onOpenVideoBackground) }
+                        )
                     }
                 }
             }

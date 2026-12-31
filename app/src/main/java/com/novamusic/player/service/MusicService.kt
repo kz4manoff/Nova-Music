@@ -181,8 +181,10 @@ class MusicService : MediaSessionService() {
 
     private val audioBecomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
-                currentSettings.pauseOnHeadphonesDisconnect &&
+            if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            val container = (application as? NovaMusicApplication)?.container
+            container?.audioOutputManager?.onAudioBecomingNoisy()
+            if (currentSettings.pauseOnHeadphonesDisconnect &&
                 ::exoPlayer.isInitialized &&
                 exoPlayer.playWhenReady
             ) {
@@ -1193,9 +1195,7 @@ class MusicService : MediaSessionService() {
             }
         }
         deck.addListener(listener)
-        container.audioOutputManager.preferredAudioDeviceInfo.value?.let { preferred ->
-            deck.setPreferredAudioDevice(preferred)
-        }
+        deck.setPreferredAudioDevice(container.audioOutputManager.preferredAudioDeviceInfo.value)
         deck.setMediaItem(nextItem, 0L)
         deck.volume = 0f
         deck.playWhenReady = false
@@ -1574,6 +1574,7 @@ class MusicService : MediaSessionService() {
                     resumeActiveCrossfade(container)
                     startTransitionMonitor(container)
                     startFadeMonitor(container)
+                    container.audioOutputManager.onPlaybackRouteCheck()
                 }
                 val currentSnapshot = exoPlayer.currentMediaItem?.let { item ->
                     buildTrackedSnapshot(container, item)
@@ -2118,9 +2119,7 @@ class MusicService : MediaSessionService() {
             val needsSmoothRamp = shouldKeepPlaying && promotedProgress < 0.94f && currentIncomingVol < targetVol - 0.04f
             incoming.volume = if (needsSmoothRamp) currentIncomingVol else targetVol
 
-            container.audioOutputManager.preferredAudioDeviceInfo.value?.let { preferred ->
-                incoming.setPreferredAudioDevice(preferred)
-            }
+            incoming.setPreferredAudioDevice(container.audioOutputManager.preferredAudioDeviceInfo.value)
 
             isApplyingModeTransition = true
             try {
