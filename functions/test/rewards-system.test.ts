@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { onRequest as adminCodesOnRequest } from "../api/admin/codes";
+import { onRequest as adminCodesOnRequest, onRequestOptions as adminCodesOptions } from "../api/admin/codes";
+import { onRequest as adminEntitlementOnRequest } from "../api/admin/entitlement";
+import { onRequest as entitlementOnRequest } from "../api/entitlement";
+import { onRequest as redeemOnRequest, onRequestOptions as redeemOptions } from "../api/rewards/redeem";
+import { onRequest as referralOnRequest } from "../api/rewards/referral";
+import { onRequest as statusOnRequest } from "../api/rewards/status";
+import { onRequest as welcomeOnRequest } from "../api/rewards/welcome";
 import { readVerifiedEntitlementForUser } from "../lib/entitlement/verify";
 import {
   type DocumentWithMeta,
@@ -550,4 +556,116 @@ test("End-to-end gift code flow: normalization, invalid, revoked/restored, exhau
   assert.equal(thirdRedeem.body.error, "GIFT_CODE_EXHAUSTED");
   assert.ok(String(thirdRedeem.body.message).toLowerCase().includes("limit"));
 });
+
+test("HTTP routing, OPTIONS preflight, and strict CORS allowlist on Pages Functions", async () => {
+  const allowedOrigin = "https://nova-website-1tg.pages.dev";
+  const untrustedOrigin = "https://evil.example";
+
+  // 1. OPTIONS preflight on /api/rewards/redeem (both onRequest and onRequestOptions)
+  for (const handler of [redeemOnRequest, redeemOptions]) {
+    const res = await handler(
+      makeContext(
+        new Request("https://nova-website-1tg.pages.dev/api/rewards/redeem", {
+          method: "OPTIONS",
+          headers: {
+            Origin: allowedOrigin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
+          },
+        }),
+      ),
+    );
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("allow"), "POST, OPTIONS");
+    assert.equal(res.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(res.headers.get("access-control-allow-methods"), "POST, OPTIONS");
+    assert.ok(res.headers.get("access-control-allow-headers")?.includes("Authorization"));
+    assert.equal(res.headers.get("vary"), "Origin");
+  }
+
+  // 2. Untrusted origin must NOT receive Access-Control-Allow-Origin
+  const evilPreflight = await redeemOnRequest(
+    makeContext(
+      new Request("https://nova-website-1tg.pages.dev/api/rewards/redeem", {
+        method: "OPTIONS",
+        headers: { Origin: untrustedOrigin },
+      }),
+    ),
+  );
+  assert.equal(evilPreflight.status, 204);
+  assert.equal(evilPreflight.headers.get("access-control-allow-origin"), null);
+
+  // 3. GET /api/rewards/redeem must return 405 JSON with Allow: POST, OPTIONS
+  const getRes = await redeemOnRequest(
+    makeContext(
+      new Request("https://nova-website-1tg.pages.dev/api/rewards/redeem", {
+        method: "GET",
+        headers: { Origin: allowedOrigin },
+      }),
+    ),
+  );
+  assert.equal(getRes.status, 405);
+  assert.equal(getRes.headers.get("allow"), "POST, OPTIONS");
+  assert.equal(getRes.headers.get("access-control-allow-origin"), allowedOrigin);
+  const getBody = (await getRes.json()) as Record<string, unknown>;
+  assert.equal(getBody.ok, false);
+  assert.equal(getBody.error, "METHOD_NOT_ALLOWED");
+
+  // 4. POST without JSON content-type -> 415; POST without auth -> 401
+  const wrongTypeRes = await redeemOnRequest(
+    makeContext(
+      new Request("https://nova-website-1tg.pages.dev/api/rewards/redeem", {
+        method: "POST",
+        headers: { Origin: allowedOrigin, "Content-Type": "text/plain" },
+        body: "NOVA-TEST",
+      }),
+    ),
+  );
+  assert.equal(wrongTypeRes.status, 415);
+  assert.equal(wrongTypeRes.headers.get("access-control-allow-origin"), allowedOrigin);
+
+  const unauthRes = await redeemOnRequest(
+    makeContext(
+      new Request("https://nova-website-1tg.pages.dev/api/rewards/redeem", {
+        method: "POST",
+        headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "NOVA-TEST" }),
+      }),
+    ),
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get("access-control-allow-origin"), allowedOrigin);
+
+  // 5. OPTIONS preflight succeeds on all remaining authenticated endpoints
+  const endpoints: Array<{
+    url: string;
+    handler: (ctx: PagesFunctionContext<PayPalWebhookEnv>) => Response | Promise<Response>;
+    allow: string;
+  }> = [
+    { url: "https://nova-website-1tg.pages.dev/api/rewards/status", handler: statusOnRequest, allow: "GET, POST, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/rewards/welcome", handler: welcomeOnRequest, allow: "POST, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/rewards/referral", handler: referralOnRequest, allow: "GET, POST, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/entitlement", handler: entitlementOnRequest, allow: "GET, POST, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/admin/codes", handler: adminCodesOnRequest, allow: "GET, POST, PATCH, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/admin/codes", handler: adminCodesOptions, allow: "GET, POST, PATCH, OPTIONS" },
+    { url: "https://nova-website-1tg.pages.dev/api/admin/entitlement", handler: adminEntitlementOnRequest, allow: "POST, OPTIONS" },
+  ];
+  for (const ep of endpoints) {
+    const r = await ep.handler(
+      makeContext(
+        new Request(ep.url, {
+          method: "OPTIONS",
+          headers: { Origin: "https://preview-abc.nova-website-1tg.pages.dev" },
+        }),
+      ),
+    );
+    assert.equal(r.status, 204, `Expected 204 for OPTIONS ${ep.url}`);
+    assert.equal(r.headers.get("allow"), ep.allow, `Expected Allow=${ep.allow} for ${ep.url}`);
+    assert.equal(
+      r.headers.get("access-control-allow-origin"),
+      "https://preview-abc.nova-website-1tg.pages.dev",
+    );
+  }
+});
+
 

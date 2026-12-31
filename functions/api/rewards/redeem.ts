@@ -1,7 +1,10 @@
 import { verifyFirebaseUserIdToken } from "../../lib/entitlement/verify";
+import { buildCorsHeaders, handleCorsPreflight } from "../../lib/http/cors";
 import { FirestoreApiError, createFirestoreClient } from "../../lib/paypal/firestore";
 import type { PagesFunctionContext, PayPalWebhookEnv } from "../../lib/paypal/types";
 import { redeemGiftCode } from "../../lib/rewards/engine";
+
+const ALLOWED_METHODS = "POST, OPTIONS";
 
 function jsonResponse(
   body: Record<string, unknown>,
@@ -39,17 +42,30 @@ function errorMessageForCode(code: string): string {
 }
 
 /**
+ * Handles CORS OPTIONS preflight without invoking auth or redemption logic.
+ */
+export function onRequestOptions(context: PagesFunctionContext<PayPalWebhookEnv>): Response {
+  return handleCorsPreflight(context.request, context.env, ALLOWED_METHODS);
+}
+
+/**
  * Cloudflare Pages Function: POST /api/rewards/redeem
  * Validates and redeems a single-use or limited-use Studio PRO gift code server-side.
  */
 export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>): Promise<Response> {
   const { request, env } = context;
 
+  if (request.method === "OPTIONS") {
+    return handleCorsPreflight(request, env, ALLOWED_METHODS);
+  }
+
+  const cors = buildCorsHeaders(request, env);
+
   if (request.method !== "POST") {
     return jsonResponse(
-      { ok: false, error: "METHOD_NOT_ALLOWED", message: "Method not allowed." },
+      { ok: false, error: "METHOD_NOT_ALLOWED", message: "Method not allowed. Use POST." },
       405,
-      { Allow: "POST" },
+      { Allow: ALLOWED_METHODS, ...cors },
     );
   }
 
@@ -58,6 +74,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     return jsonResponse(
       { ok: false, error: "INVALID_CONTENT_TYPE", message: "Request must use application/json." },
       415,
+      cors,
     );
   }
 
@@ -69,6 +86,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     return jsonResponse(
       { ok: false, error: auth.error, message: errorMessageForCode(auth.error) },
       auth.status,
+      cors,
     );
   }
 
@@ -77,6 +95,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     return jsonResponse(
       { ok: false, error: "INVALID_REQUEST_BODY", message: "Invalid request payload." },
       400,
+      cors,
     );
   }
 
@@ -88,7 +107,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
       env,
       db,
     });
-    return jsonResponse(outcome.body, outcome.httpStatus);
+    return jsonResponse(outcome.body, outcome.httpStatus, cors);
   } catch (err) {
     if (err instanceof FirestoreApiError) {
       if (err.status === 500) {
@@ -100,6 +119,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
             message: errorMessageForCode("BACKEND_NOT_CONFIGURED"),
           },
           500,
+          cors,
         );
       }
       return jsonResponse(
@@ -109,12 +129,14 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
           message: errorMessageForCode("REWARDS_SERVER_UNAVAILABLE"),
         },
         503,
+        cors,
       );
     }
     console.error("Redeem gift code error:", err instanceof Error ? err.message : "unknown");
     return jsonResponse(
       { ok: false, error: "INTERNAL_ERROR", message: errorMessageForCode("INTERNAL_ERROR") },
       500,
+      cors,
     );
   }
 }

@@ -38,6 +38,8 @@ export interface PayPalWebhookEnv {
   ADMIN_API_SECRET?: string;
   /** Optional Firebase Web API key (for verifying admin Firebase ID tokens when using Google Identity Toolkit). */
   FIREBASE_WEB_API_KEY?: string;
+  /** Optional comma-separated extra allowed browser origins for CORS on authenticated Pages Functions. */
+  ALLOWED_ORIGINS?: string;
 }
 
 export type PayPalEnvironment = "live" | "sandbox";

@@ -47,8 +47,29 @@ Allows the authorized Website Admin Panel to grant Lifetime PRO, grant Temporary
 - PayPal webhooks never overwrite or downgrade an active `source: "admin"` entitlement or `FOUNDER_PRO`.
 - Requires either `ADMIN_API_SECRET` (server-to-server Bearer token) or a verified Firebase ID token matching `ADMIN_UIDS` / `ADMIN_EMAILS` (with `FIREBASE_WEB_API_KEY`).
 
+## All Cloudflare Pages Functions to Deploy to `kz4manoff/Nova-Website`
+
+Copy the entire `functions/` directory (`functions/api/` and `functions/lib/`) into the root of `kz4manoff/Nova-Website` and deploy to Cloudflare Pages. Missing functions cause Cloudflare Pages to return `HTTP 405 Method Not Allowed` on `POST`/`OPTIONS` and `200 text/html` (`index.html`) on `GET`.
+
+| Route | Methods | Purpose |
+| --- | --- | --- |
+| `/api/rewards/redeem` | `POST`, `OPTIONS` | Redeem Studio PRO gift codes (Firebase ID token required) |
+| `/api/rewards/status` | `GET`, `POST`, `OPTIONS` | Unified PRO entitlement + Welcome / Referral / Redeem status |
+| `/api/rewards/welcome` | `POST`, `OPTIONS` | Claim one-time 7-day Welcome Studio PRO reward |
+| `/api/rewards/referral` | `GET`, `POST`, `OPTIONS` | Fetch/create referral link (`GET`) and claim 24h invite bonus (`POST`) |
+| `/api/entitlement` | `GET`, `POST`, `OPTIONS` | Unified Studio PRO entitlement verification |
+| `/api/admin/codes` | `GET`, `POST`, `PATCH`, `OPTIONS` | Admin gift code management |
+| `/api/admin/entitlement` | `POST`, `OPTIONS` | Admin grant/revoke Studio PRO by UID |
+| `/api/paypal/webhook` | `POST` | PayPal webhook handler (server-to-server) |
+
+Additional Cloudflare Pages environment variables for Rewards / Admin / Entitlement:
+- `FIREBASE_WEB_API_KEY` (required for verifying Firebase ID tokens via Google Identity Toolkit)
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (required for server-side Firestore reads/writes)
+- `ADMIN_UIDS` / `ADMIN_EMAILS` / `ADMIN_API_SECRET` (required for `/api/admin/codes` and `/api/admin/entitlement`)
+- `ALLOWED_ORIGINS` (optional comma-separated extra browser origins allowed by CORS)
+
 ## Running Local Tests
 
 ```bash
-node --import tsx --test functions/test/paypal-webhook.test.ts functions/test/admin-entitlement.test.ts
+node --import tsx --test functions/test/paypal-webhook.test.ts functions/test/admin-entitlement.test.ts functions/test/entitlement-api.test.ts functions/test/rewards-system.test.ts
 ```

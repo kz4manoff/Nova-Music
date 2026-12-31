@@ -3,10 +3,12 @@ import {
   authorizeAdminRequest,
   validateAdminGrantRequest,
 } from "../../lib/admin/grants";
+import { buildCorsHeaders, handleCorsPreflight } from "../../lib/http/cors";
 import { FirestoreApiError, createFirestoreClient } from "../../lib/paypal/firestore";
 import type { PagesFunctionContext, PayPalWebhookEnv } from "../../lib/paypal/types";
 
 const MAX_BODY_BYTES = 16 * 1024;
+const ALLOWED_METHODS = "POST, OPTIONS";
 
 function jsonResponse(body: Record<string, unknown>, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -18,6 +20,10 @@ function jsonResponse(body: Record<string, unknown>, status: number, extraHeader
       ...extraHeaders,
     },
   });
+}
+
+export function onRequestOptions(context: PagesFunctionContext<PayPalWebhookEnv>): Response {
+  return handleCorsPreflight(context.request, context.env, ALLOWED_METHODS);
 }
 
 /**
@@ -33,13 +39,23 @@ function jsonResponse(body: Record<string, unknown>, status: number, extraHeader
 export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>): Promise<Response> {
   const { request, env } = context;
 
+  if (request.method === "OPTIONS") {
+    return handleCorsPreflight(request, env, ALLOWED_METHODS);
+  }
+
+  const cors = buildCorsHeaders(request, env);
+
   if (request.method !== "POST") {
-    return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405, { Allow: "POST" });
+    return jsonResponse(
+      { ok: false, error: "METHOD_NOT_ALLOWED" },
+      405,
+      { Allow: ALLOWED_METHODS, ...cors },
+    );
   }
 
   const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
   if (!contentType.includes("application/json")) {
-    return jsonResponse({ ok: false, error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
+    return jsonResponse({ ok: false, error: "UNSUPPORTED_MEDIA_TYPE" }, 415, cors);
   }
 
   const auth = await authorizeAdminRequest({
@@ -47,29 +63,29 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     env,
   });
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status);
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, cors);
   }
 
   let rawBody = "";
   try {
     rawBody = await request.text();
   } catch {
-    return jsonResponse({ ok: false, error: "UNREADABLE_BODY" }, 400);
+    return jsonResponse({ ok: false, error: "UNREADABLE_BODY" }, 400, cors);
   }
   if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
-    return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+    return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413, cors);
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawBody);
   } catch {
-    return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
+    return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400, cors);
   }
 
   const validated = validateAdminGrantRequest(parsedJson);
   if (!validated.ok) {
-    return jsonResponse({ ok: false, error: validated.error }, 400);
+    return jsonResponse({ ok: false, error: validated.error }, 400, cors);
   }
 
   try {
@@ -80,7 +96,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
       env,
       db,
     });
-    return jsonResponse(outcome.body, outcome.httpStatus);
+    return jsonResponse(outcome.body, outcome.httpStatus, cors);
   } catch (err) {
     if (err instanceof FirestoreApiError) {
       if (err.status === 500) {
@@ -88,12 +104,13 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
         return jsonResponse(
           { ok: false, error: "BACKEND_NOT_CONFIGURED", code: err.code, hint: err.message },
           500,
+          cors,
         );
       }
       console.error("Admin entitlement Firestore error:", err.code, err.status);
-      return jsonResponse({ ok: false, error: "BACKEND_UNAVAILABLE" }, 503);
+      return jsonResponse({ ok: false, error: "BACKEND_UNAVAILABLE" }, 503, cors);
     }
     console.error("Admin entitlement unexpected error:", err instanceof Error ? err.message : "unknown");
-    return jsonResponse({ ok: false, error: "INTERNAL_ERROR" }, 500);
+    return jsonResponse({ ok: false, error: "INTERNAL_ERROR" }, 500, cors);
   }
 }

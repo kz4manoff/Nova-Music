@@ -2,8 +2,11 @@ import {
   readVerifiedEntitlementForUser,
   verifyFirebaseUserIdToken,
 } from "../lib/entitlement/verify";
+import { buildCorsHeaders, handleCorsPreflight } from "../lib/http/cors";
 import { FirestoreApiError, createFirestoreClient } from "../lib/paypal/firestore";
 import type { PagesFunctionContext, PayPalWebhookEnv } from "../lib/paypal/types";
+
+const ALLOWED_METHODS = "GET, POST, OPTIONS";
 
 function jsonResponse(
   body: Record<string, unknown>,
@@ -21,6 +24,10 @@ function jsonResponse(
   });
 }
 
+export function onRequestOptions(context: PagesFunctionContext<PayPalWebhookEnv>): Response {
+  return handleCorsPreflight(context.request, context.env, ALLOWED_METHODS);
+}
+
 /**
  * Cloudflare Pages Function: GET / POST /api/entitlement
  *
@@ -33,11 +40,17 @@ function jsonResponse(
 export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>): Promise<Response> {
   const { request, env } = context;
 
+  if (request.method === "OPTIONS") {
+    return handleCorsPreflight(request, env, ALLOWED_METHODS);
+  }
+
+  const cors = buildCorsHeaders(request, env);
+
   if (request.method !== "GET" && request.method !== "POST") {
     return jsonResponse(
       { ok: false, error: "METHOD_NOT_ALLOWED" },
       405,
-      { Allow: "GET, POST" },
+      { Allow: ALLOWED_METHODS, ...cors },
     );
   }
 
@@ -46,7 +59,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     env,
   });
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status);
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, cors);
   }
 
   try {
@@ -63,6 +76,7 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
         entitlement,
       },
       200,
+      cors,
     );
   } catch (err) {
     if (err instanceof FirestoreApiError) {
@@ -71,12 +85,13 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
         return jsonResponse(
           { ok: false, error: "BACKEND_NOT_CONFIGURED", code: err.code },
           500,
+          cors,
         );
       }
       console.error("Entitlement API Firestore error:", err.code, err.status);
-      return jsonResponse({ ok: false, error: "ENTITLEMENT_SERVER_UNAVAILABLE" }, 503);
+      return jsonResponse({ ok: false, error: "ENTITLEMENT_SERVER_UNAVAILABLE" }, 503, cors);
     }
     console.error("Entitlement API unexpected error:", err instanceof Error ? err.message : "unknown");
-    return jsonResponse({ ok: false, error: "INTERNAL_ERROR" }, 500);
+    return jsonResponse({ ok: false, error: "INTERNAL_ERROR" }, 500, cors);
   }
 }
