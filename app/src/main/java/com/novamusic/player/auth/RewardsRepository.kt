@@ -45,7 +45,7 @@ class RewardsRepository(context: Context) {
      * Resolves the official Cloudflare Pages rewards backend origin.
      *
      * IMPORTANT: `BuildConfig.PREMIUM_VERIFY_URL` may point to a separate Firebase Cloud Functions
-     * host (for Google Play Billing `verifyPlayPurchase`) which does NOT expose `/api/rewards/*`.
+     * host (for Google Play Billing `verifyPlayPurchase`) which does NOT expose `/api/rewards/` endpoints.
      * Only reuse its origin when it is the official NOVA Pages backend; otherwise always route
      * rewards and gift-code requests to `NovaRewardsConfig.OFFICIAL_WEBSITE_URL`.
      */
