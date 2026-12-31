@@ -689,7 +689,7 @@ object YouTubeSearchEngine {
     private fun stripChannelNoise(rawChannel: String): String =
         rawChannel.replace(CHANNEL_NOISE_SUFFIX_REGEX, "").trim()
 
-    private fun isTopicChannel(channelTitle: String): Boolean =
+    internal fun isTopicChannel(channelTitle: String): Boolean =
         channelTitle.trim().endsWith("- Topic", ignoreCase = true)
 
     private fun officialMusicSignalScore(item: YouTubeVideoItem, normQuery: String): Double {
