@@ -64,7 +64,9 @@ class ListeningTracker(
     private val persistCallback: suspend (ListeningEventEntity) -> Unit,
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClockProvider: () -> Long = { System.currentTimeMillis() },
-    private val zoneId: ZoneId = ZoneId.systemDefault()
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val ownerUidProvider: () -> String = { "" },
+    private val deviceId: String = ""
 ) {
     private val trackerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
@@ -324,7 +326,11 @@ class ListeningTracker(
             hourOfDay = session.hourOfDay,
             countedPlay = session.countedPlay,
             completed = session.completed,
-            skipped = session.skipped
+            skipped = session.skipped,
+            ownerUid = ownerUidProvider().trim(),
+            syncedToCloud = false,
+            deviceId = deviceId,
+            updatedAtMs = nowWall
         )
     }
 

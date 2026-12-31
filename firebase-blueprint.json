@@ -447,6 +447,97 @@
         "recordedAtEpochMs": { "type": "integer" }
       },
       "required": ["uid", "rewardId", "source", "status", "durationMs", "startedAtEpochMs", "expiresAtEpochMs"]
+    },
+    "ListeningEventRecord": {
+      "title": "ListeningEventRecord",
+      "description": "Deduplicated per-session listening event stored under users/{uid}/private/listeningEvents/items/{sessionId}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "songId": { "type": "integer" },
+        "trackKey": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "maxLength": 200 },
+        "artist": { "type": "string", "maxLength": 200 },
+        "album": { "type": "string", "maxLength": 200 },
+        "albumId": { "type": "integer" },
+        "genre": { "type": "string", "maxLength": 80 },
+        "artworkUri": { "type": "string", "maxLength": 500 },
+        "trackDurationMs": { "type": "integer" },
+        "listenedMs": { "type": "integer" },
+        "startedAtMs": { "type": "integer" },
+        "endedAtMs": { "type": "integer" },
+        "localYear": { "type": "integer" },
+        "localMonth": { "type": "integer" },
+        "localDayKey": { "type": "integer" },
+        "hourOfDay": { "type": "integer" },
+        "countedPlay": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "skipped": { "type": "boolean" },
+        "deviceId": { "type": "string", "maxLength": 80 },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["uid", "sessionId", "listenedMs", "startedAtMs", "endedAtMs", "updatedAtMs"]
+    },
+    "ListeningStatsDoc": {
+      "title": "ListeningStatsDoc",
+      "description": "Lifetime aggregated listening statistics including top tracks, artists, albums, genres, and hourly histogram.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "totalListeningMs": { "type": "integer" },
+        "totalPlays": { "type": "integer" },
+        "totalSessions": { "type": "integer" },
+        "completedPlays": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "uniqueTracks": { "type": "integer" },
+        "uniqueArtists": { "type": "integer" },
+        "activeDaysCount": { "type": "integer" },
+        "topTracksJson": { "type": "string", "maxLength": 40000 },
+        "topArtistsJson": { "type": "string", "maxLength": 40000 },
+        "topAlbumsJson": { "type": "string", "maxLength": 40000 },
+        "topGenresJson": { "type": "string", "maxLength": 20000 },
+        "hourlyMsJson": { "type": "string", "maxLength": 2000 },
+        "updatedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "totalListeningMs", "totalPlays", "totalSessions", "updatedAtEpochMs"]
+    },
+    "ListeningPeriodDoc": {
+      "title": "ListeningPeriodDoc",
+      "description": "Daily, monthly, or yearly listening rollup stored under users/{uid}/private/listeningPeriods/items/{periodKey}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "periodKey": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "periodType": { "type": "string", "enum": ["day", "month", "year"] },
+        "totalListeningMs": { "type": "integer" },
+        "totalPlays": { "type": "integer" },
+        "totalSessions": { "type": "integer" },
+        "completedPlays": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "uniqueTracks": { "type": "integer" },
+        "uniqueArtists": { "type": "integer" },
+        "updatedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "periodKey", "periodType", "totalListeningMs", "totalPlays", "updatedAtEpochMs"]
+    },
+    "WrappedSnapshotRecord": {
+      "title": "WrappedSnapshotRecord",
+      "description": "Archived historical NOVA Wrapped snapshot stored under users/{uid}/private/wrappedSnapshots/items/{snapshotKey}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "snapshotKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "period": { "type": "string", "maxLength": 40 },
+        "periodKey": { "type": "string", "maxLength": 64 },
+        "startMs": { "type": "integer" },
+        "endMs": { "type": "integer" },
+        "totalListeningMs": { "type": "integer" },
+        "totalPlays": { "type": "integer" },
+        "statsJson": { "type": "string", "maxLength": 32000 },
+        "updatedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "snapshotKey", "period", "periodKey", "startMs", "endMs", "statsJson", "updatedAtEpochMs"]
     }
   },
   "firestore": {
@@ -513,6 +604,22 @@
     "/users/{userId}/private/history": {
       "schema": { "$ref": "#/entities/ListeningHistoryDoc" },
       "description": "Private bounded listening history summary."
+    },
+    "/users/{userId}/private/listeningEvents/items/{sessionId}": {
+      "schema": { "$ref": "#/entities/ListeningEventRecord" },
+      "description": "Deduplicated per-session listening events isolated per Firebase UID."
+    },
+    "/users/{userId}/private/listeningStats": {
+      "schema": { "$ref": "#/entities/ListeningStatsDoc" },
+      "description": "Permanent lifetime listening statistics and top entity aggregates."
+    },
+    "/users/{userId}/private/listeningPeriods/items/{periodKey}": {
+      "schema": { "$ref": "#/entities/ListeningPeriodDoc" },
+      "description": "Daily, monthly, and yearly aggregated listening rollups."
+    },
+    "/users/{userId}/private/wrappedSnapshots/items/{snapshotKey}": {
+      "schema": { "$ref": "#/entities/WrappedSnapshotRecord" },
+      "description": "Historical archived NOVA Wrapped snapshots restorable across devices and reinstalls."
     }
   }
 }

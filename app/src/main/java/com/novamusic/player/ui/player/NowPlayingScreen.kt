@@ -755,14 +755,17 @@ private fun ArtworkShowcase(
     ) { _ ->
         when (artworkStyle) {
             ArtworkStyle.ROUNDED_CARD -> {
-                LiquidGlassArtwork(
+                CinematicVideoArtwork(
+                    trackKey = "${song.id}_${song.externalId.orEmpty()}",
                     artworkUri = song.artworkUri,
+                    videoArtworkUrl = song.videoArtworkUrl,
                     contentDescription = song.album,
-                    modifier = modifier,
+                    isPlaying = isPlaying,
                     shape = RoundedCornerShape(30.dp),
                     shadowElevation = if (isPlaying) 36.dp else 18.dp,
                     glowTint = palette.glow,
-                    highRes = highRes
+                    highRes = highRes,
+                    modifier = modifier
                 )
             }
 
@@ -871,14 +874,17 @@ private fun ArtworkShowcase(
                                 )
                         )
                     }
-                    LiquidGlassArtwork(
+                    CinematicVideoArtwork(
+                        trackKey = "${song.id}_${song.externalId.orEmpty()}",
                         artworkUri = song.artworkUri,
+                        videoArtworkUrl = song.videoArtworkUrl,
                         contentDescription = song.album,
-                        modifier = Modifier.fillMaxSize(0.94f),
+                        isPlaying = isPlaying,
                         shape = RoundedCornerShape(30.dp),
                         shadowElevation = 34.dp,
                         glowTint = palette.glow,
-                        highRes = highRes
+                        highRes = highRes,
+                        modifier = Modifier.fillMaxSize(0.94f)
                     )
                 }
             }

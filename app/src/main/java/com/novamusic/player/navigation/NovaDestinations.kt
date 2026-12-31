@@ -10,6 +10,8 @@ object NovaDestinations {
     const val DISCOVER = "discover"
     const val PLAYLISTS = "playlists"
     const val WRAPPED = "wrapped"
+    const val LISTENING_HISTORY = "listening-history"
+    const val HELP_SUPPORT = "help-support"
     const val EQUALIZER = "equalizer"
     const val AUDIO_EFFECTS = "audio-effects"
     const val STUDIO_PRO = "studio-pro"

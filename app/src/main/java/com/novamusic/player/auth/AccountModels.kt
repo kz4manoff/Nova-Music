@@ -674,6 +674,44 @@ object NovaCloudPaths {
         require(isValidUid(uid)) { "Invalid Firebase UID" }
         return "users/$uid/private/history"
     }
+
+    fun listeningEventsCollection(uid: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        return "users/$uid/private/listeningEvents/items"
+    }
+
+    fun listeningEventDoc(uid: String, sessionId: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        require(isValidDocId(sessionId)) { "Invalid listening session ID" }
+        return "users/$uid/private/listeningEvents/items/$sessionId"
+    }
+
+    fun listeningStats(uid: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        return "users/$uid/private/listeningStats"
+    }
+
+    fun listeningPeriodsCollection(uid: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        return "users/$uid/private/listeningPeriods/items"
+    }
+
+    fun listeningPeriodDoc(uid: String, periodKey: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        require(isValidDocId(periodKey)) { "Invalid period key" }
+        return "users/$uid/private/listeningPeriods/items/$periodKey"
+    }
+
+    fun wrappedSnapshotsCollection(uid: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        return "users/$uid/private/wrappedSnapshots/items"
+    }
+
+    fun wrappedSnapshotDoc(uid: String, snapshotKey: String): String {
+        require(isValidUid(uid)) { "Invalid Firebase UID" }
+        require(isValidDocId(snapshotKey)) { "Invalid wrapped snapshot key" }
+        return "users/$uid/private/wrappedSnapshots/items/$snapshotKey"
+    }
 }
 
 enum class CloudSyncStatus {

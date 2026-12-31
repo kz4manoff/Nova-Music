@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.data.repository.MusicRepository
+import com.novamusic.player.database.entities.WrappedSnapshotEntity
+import com.novamusic.player.wrapped.CloudStatsModels
 import com.novamusic.player.wrapped.WrappedPeriod
 import com.novamusic.player.wrapped.WrappedRepository
 import com.novamusic.player.wrapped.WrappedShareImageGenerator
@@ -26,7 +28,12 @@ data class WrappedScreenUiState(
     val selectedPeriod: WrappedPeriod = WrappedPeriod.THIS_YEAR,
     val stats: WrappedSummaryStats? = null,
     val isLoading: Boolean = true,
-    val isGeneratingImage: Boolean = false
+    val isGeneratingImage: Boolean = false,
+    val isSyncingCloud: Boolean = false,
+    val isSignedInForCloud: Boolean = false,
+    val lastSyncLabel: String? = null,
+    val historicalSnapshots: List<WrappedSnapshotEntity> = emptyList(),
+    val selectedSnapshotKey: String? = null
 )
 
 sealed interface WrappedFeedbackEvent {
@@ -43,23 +50,55 @@ class WrappedViewModel(
     private val _selectedPeriod = MutableStateFlow(WrappedPeriod.THIS_YEAR)
     val selectedPeriod: StateFlow<WrappedPeriod> = _selectedPeriod.asStateFlow()
 
+    private val _selectedSnapshotKey = MutableStateFlow<String?>(null)
     private val _isGeneratingImage = MutableStateFlow(false)
 
     private val _feedbackEvents = MutableSharedFlow<WrappedFeedbackEvent>()
     val feedbackEvents: SharedFlow<WrappedFeedbackEvent> = _feedbackEvents.asSharedFlow()
 
+    private val liveStatsFlow = _selectedPeriod.flatMapLatest { period ->
+        wrappedRepository.observeWrappedSummary(period)
+    }
+
+    private val snapshotsFlow = wrappedRepository.observeHistoricalSnapshots()
+
     val uiState: StateFlow<WrappedScreenUiState> = combine(
-        _selectedPeriod.flatMapLatest { period ->
-            wrappedRepository.observeWrappedSummary(period)
-        },
+        liveStatsFlow,
+        snapshotsFlow,
         _selectedPeriod,
-        _isGeneratingImage
-    ) { summary, period, generating ->
+        _selectedSnapshotKey,
+        combine(
+            _isGeneratingImage,
+            wrappedRepository.isSyncing,
+            wrappedRepository.activeUid,
+            wrappedRepository.lastSyncResult
+        ) { generating, syncing, uid, lastResult ->
+            SyncMeta(generating, syncing, uid.isNotBlank(), lastResult?.errorMessage, lastResult?.success == true, lastResult?.restoredEventsCount ?: 0)
+        }
+    ) { liveSummary, snapshots, period, snapshotKey, syncMeta ->
+        val selectedSnapshot = snapshotKey?.let { key -> snapshots.firstOrNull { it.snapshotKey == key } }
+        val resolvedStats = if (selectedSnapshot != null) {
+            CloudStatsModels.deserializeWrappedSummary(selectedSnapshot) ?: liveSummary
+        } else {
+            liveSummary
+        }
+        val statusLabel = when {
+            !syncMeta.signedIn -> "On-device only"
+            syncMeta.syncing -> "Syncing cloud..."
+            syncMeta.lastSuccess -> if (syncMeta.restoredCount > 0) "Cloud synced (${syncMeta.restoredCount} sessions)" else "Cloud synced"
+            !syncMeta.lastError.isNullOrBlank() -> "Offline cache"
+            else -> "Cloud ready"
+        }
         WrappedScreenUiState(
             selectedPeriod = period,
-            stats = summary,
+            stats = resolvedStats,
             isLoading = false,
-            isGeneratingImage = generating
+            isGeneratingImage = syncMeta.generating,
+            isSyncingCloud = syncMeta.syncing,
+            isSignedInForCloud = syncMeta.signedIn,
+            lastSyncLabel = statusLabel,
+            historicalSnapshots = snapshots,
+            selectedSnapshotKey = selectedSnapshot?.snapshotKey
         )
     }.stateIn(
         scope = viewModelScope,
@@ -67,8 +106,47 @@ class WrappedViewModel(
         initialValue = WrappedScreenUiState()
     )
 
+    private data class SyncMeta(
+        val generating: Boolean,
+        val syncing: Boolean,
+        val signedIn: Boolean,
+        val lastError: String?,
+        val lastSuccess: Boolean,
+        val restoredCount: Int
+    )
+
     fun selectPeriod(period: WrappedPeriod) {
+        _selectedSnapshotKey.value = null
         _selectedPeriod.value = period
+    }
+
+    fun selectHistoricalSnapshot(snapshotKey: String?) {
+        _selectedSnapshotKey.value = snapshotKey
+    }
+
+    fun refreshFromCloud() {
+        val uid = wrappedRepository.activeUid.value
+        if (uid.isBlank()) {
+            viewModelScope.launch {
+                _feedbackEvents.emit(WrappedFeedbackEvent.Message("Sign in to sync and restore Wrapped from cloud."))
+            }
+            return
+        }
+        if (wrappedRepository.isSyncing.value) return
+        viewModelScope.launch {
+            val result = wrappedRepository.syncAndRestoreForUid(uid)
+            if (result.success) {
+                _feedbackEvents.emit(
+                    WrappedFeedbackEvent.Message(
+                        "Synced ${result.syncedEventsCount} & restored ${result.restoredEventsCount} listening sessions."
+                    )
+                )
+            } else {
+                _feedbackEvents.emit(
+                    WrappedFeedbackEvent.Message(result.errorMessage ?: "Cloud sync unavailable right now.")
+                )
+            }
+        }
     }
 
     fun playSongFromWrapped(songId: Long) {

@@ -10,12 +10,16 @@ import androidx.lifecycle.viewModelScope
 import com.novamusic.player.audio.AudioOutputManager
 import com.novamusic.player.audio.AudioPlayerManager
 import com.novamusic.player.audio.EqualizerManager
+import com.novamusic.player.audio.LyricsDisplayMode
+import com.novamusic.player.audio.LyricsLanguage
 import com.novamusic.player.audio.LyricsParser
+import com.novamusic.player.audio.LyricsTranslationService
 import com.novamusic.player.data.model.ArtworkStyle
 import com.novamusic.player.data.model.AudioFileInfo
 import com.novamusic.player.data.model.AudioRoutingUiState
 import com.novamusic.player.data.model.LyricsResult
 import com.novamusic.player.data.model.LyricsSource
+import com.novamusic.player.data.model.LyricsSyncPrecision
 import com.novamusic.player.data.model.OutputSwitchOutcome
 import com.novamusic.player.data.model.PlayerUiState
 import com.novamusic.player.data.model.PlaylistWithSongs
@@ -77,12 +81,62 @@ class PlayerViewModel(
     private val _trackInfoDialog = MutableStateFlow<AudioFileInfo?>(null)
     val trackInfoDialog: StateFlow<AudioFileInfo?> = _trackInfoDialog.asStateFlow()
 
-    val activeLyricIndex: StateFlow<Int> = combine(
+    private val _experimentalWordSyncEnabled = MutableStateFlow(false)
+    val experimentalWordSyncEnabled: StateFlow<Boolean> = _experimentalWordSyncEnabled.asStateFlow()
+
+    private val _lyricsDisplayMode = MutableStateFlow(LyricsDisplayMode.ORIGINAL)
+    val lyricsDisplayMode: StateFlow<LyricsDisplayMode> = _lyricsDisplayMode.asStateFlow()
+
+    private val _translationTargetLanguage = MutableStateFlow(LyricsLanguage.AR)
+    val translationTargetLanguage: StateFlow<LyricsLanguage> = _translationTargetLanguage.asStateFlow()
+
+    private val _translatedLines = MutableStateFlow<List<String>>(emptyList())
+    val translatedLines: StateFlow<List<String>> = _translatedLines.asStateFlow()
+
+    private val _translationLoading = MutableStateFlow(false)
+    val translationLoading: StateFlow<Boolean> = _translationLoading.asStateFlow()
+
+    private val _translationError = MutableStateFlow<String?>(null)
+    val translationError: StateFlow<String?> = _translationError.asStateFlow()
+
+    private val _translationAttribution = MutableStateFlow<String?>(null)
+    val translationAttribution: StateFlow<String?> = _translationAttribution.asStateFlow()
+
+    val displayLyricsResult: StateFlow<LyricsResult> = combine(
         _lyricsResult,
+        _experimentalWordSyncEnabled,
+        playerState.map { it.durationMs }.distinctUntilChanged()
+    ) { rawLyrics, wordSyncEnabled, durationMs ->
+        if (!wordSyncEnabled || !rawLyrics.isSynchronized || rawLyrics.syncPrecision == LyricsSyncPrecision.WORD_EXACT) {
+            rawLyrics
+        } else {
+            val estimated = LyricsParser.buildEstimatedWordTimings(rawLyrics.lines, durationMs)
+            rawLyrics.copy(
+                lines = estimated,
+                syncPrecision = LyricsParser.detectSyncPrecision(estimated)
+            )
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        LyricsResult(emptyList(), isSynchronized = false, source = LyricsSource.NONE)
+    )
+
+    val activeLyricIndex: StateFlow<Int> = combine(
+        displayLyricsResult,
         playerState
     ) { lyrics, player ->
         if (!lyrics.isSynchronized) -1
         else LyricsParser.findActiveLineIndex(lyrics.lines, player.positionMs)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), -1)
+
+    val activeWordIndex: StateFlow<Int> = combine(
+        displayLyricsResult,
+        activeLyricIndex,
+        playerState
+    ) { lyrics, lineIdx, player ->
+        if (!lyrics.isSynchronized || lineIdx !in lyrics.lines.indices) -1
+        else LyricsParser.findActiveWordIndex(lyrics.lines[lineIdx], player.positionMs)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), -1)
 
     init {
@@ -224,6 +278,9 @@ class PlayerViewModel(
 
     fun loadLyricsForSong(context: Context, song: Song) {
         viewModelScope.launch {
+            _translatedLines.value = emptyList()
+            _translationError.value = null
+            _translationAttribution.value = null
             val manual = repository.getManualLyrics(song.id)
             _rawLyricsForEdit.value = manual.orEmpty()
             _lyricsResult.value = LyricsParser.loadLyrics(context, song, manual)
@@ -234,6 +291,9 @@ class PlayerViewModel(
         viewModelScope.launch {
             repository.saveManualLyrics(song.id, rawText)
             _rawLyricsForEdit.value = rawText
+            _translatedLines.value = emptyList()
+            _translationError.value = null
+            _translationAttribution.value = null
             _lyricsResult.value = LyricsParser.loadLyrics(context, song, rawText.ifBlank { null })
         }
     }
@@ -244,8 +304,52 @@ class PlayerViewModel(
             if (!content.isNullOrBlank()) {
                 repository.saveManualLyrics(song.id, content)
                 _rawLyricsForEdit.value = content
+                _translatedLines.value = emptyList()
+                _translationError.value = null
+                _translationAttribution.value = null
                 _lyricsResult.value = LyricsParser.loadLyrics(context, song, content)
             }
+        }
+    }
+
+    fun setExperimentalWordSync(enabled: Boolean) {
+        _experimentalWordSyncEnabled.value = enabled
+    }
+
+    fun setLyricsDisplayMode(mode: LyricsDisplayMode) {
+        _lyricsDisplayMode.value = mode
+    }
+
+    fun setTranslationLanguage(language: LyricsLanguage) {
+        _translationTargetLanguage.value = language
+    }
+
+    fun translateCurrentLyrics(context: Context, song: Song, language: LyricsLanguage = _translationTargetLanguage.value) {
+        val originals = _lyricsResult.value.lines.map { it.text }
+        if (originals.isEmpty()) {
+            _translationError.value = "No lyrics loaded to translate."
+            return
+        }
+        _translationTargetLanguage.value = language
+        viewModelScope.launch {
+            _translationLoading.value = true
+            _translationError.value = null
+            val outcome = LyricsTranslationService.translateLyrics(
+                context = context,
+                trackKey = "${song.id}_${song.externalId.orEmpty()}_${song.title}",
+                originalLines = originals,
+                targetLanguage = language
+            )
+            outcome.onSuccess { res ->
+                _translatedLines.value = res.lines
+                _translationAttribution.value = if (res.fromCache) "${res.attribution} (Cached)" else res.attribution
+                if (_lyricsDisplayMode.value == LyricsDisplayMode.ORIGINAL) {
+                    _lyricsDisplayMode.value = LyricsDisplayMode.DUAL
+                }
+            }.onFailure { err ->
+                _translationError.value = err.localizedMessage ?: "Translation unavailable. Check your connection."
+            }
+            _translationLoading.value = false
         }
     }
 }

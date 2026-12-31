@@ -76,7 +76,9 @@ data class TrackLyricsEntity(
     indices = [
         Index(value = ["sessionId"], unique = true),
         Index(value = ["startedAtMs"]),
-        Index(value = ["localYear", "localMonth"])
+        Index(value = ["localYear", "localMonth"]),
+        Index(value = ["ownerUid"]),
+        Index(value = ["syncedToCloud"])
     ]
 )
 data class ListeningEventEntity(
@@ -100,5 +102,31 @@ data class ListeningEventEntity(
     val hourOfDay: Int,
     val countedPlay: Boolean,
     val completed: Boolean,
-    val skipped: Boolean
+    val skipped: Boolean,
+    val ownerUid: String = "",
+    val syncedToCloud: Boolean = false,
+    val deviceId: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+@Entity(
+    tableName = "wrapped_snapshots",
+    indices = [
+        Index(value = ["ownerUid"]),
+        Index(value = ["period", "periodKey"]),
+        Index(value = ["syncedToCloud"])
+    ]
+)
+data class WrappedSnapshotEntity(
+    @PrimaryKey val snapshotKey: String,
+    val ownerUid: String = "",
+    val period: String,
+    val periodKey: String,
+    val startMs: Long,
+    val endMs: Long,
+    val totalListeningMs: Long,
+    val totalPlays: Int,
+    val statsJson: String,
+    val updatedAtMs: Long,
+    val syncedToCloud: Boolean = false
 )

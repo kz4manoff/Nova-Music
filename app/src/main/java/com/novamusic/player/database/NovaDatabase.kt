@@ -14,6 +14,7 @@ import com.novamusic.player.database.dao.HistoryDao
 import com.novamusic.player.database.dao.ListeningDao
 import com.novamusic.player.database.dao.LyricsDao
 import com.novamusic.player.database.dao.PlaylistDao
+import com.novamusic.player.database.dao.WrappedSnapshotDao
 import com.novamusic.player.database.entities.CustomPresetEntity
 import com.novamusic.player.database.entities.DiscoverDownloadEntity
 import com.novamusic.player.database.entities.DiscoverTrackCacheEntity
@@ -24,6 +25,7 @@ import com.novamusic.player.database.entities.PlaybackHistoryEntity
 import com.novamusic.player.database.entities.PlaylistEntity
 import com.novamusic.player.database.entities.PlaylistSongCrossRef
 import com.novamusic.player.database.entities.TrackLyricsEntity
+import com.novamusic.player.database.entities.WrappedSnapshotEntity
 
 @Database(
     entities = [
@@ -36,9 +38,10 @@ import com.novamusic.player.database.entities.TrackLyricsEntity
         TrackLyricsEntity::class,
         ListeningEventEntity::class,
         DiscoverDownloadEntity::class,
-        DiscoverTrackCacheEntity::class
+        DiscoverTrackCacheEntity::class,
+        WrappedSnapshotEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class NovaDatabase : RoomDatabase() {
@@ -49,6 +52,7 @@ abstract class NovaDatabase : RoomDatabase() {
     abstract fun equalizerPresetDao(): EqualizerPresetDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun listeningDao(): ListeningDao
+    abstract fun wrappedSnapshotDao(): WrappedSnapshotDao
     abstract fun discoverDao(): DiscoverDao
 
     companion object {
@@ -152,6 +156,38 @@ abstract class NovaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `listening_events` ADD COLUMN `ownerUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `listening_events` ADD COLUMN `syncedToCloud` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `listening_events` ADD COLUMN `deviceId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `listening_events` ADD COLUMN `updatedAtMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_events_ownerUid` ON `listening_events` (`ownerUid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_events_syncedToCloud` ON `listening_events` (`syncedToCloud`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wrapped_snapshots` (
+                        `snapshotKey` TEXT NOT NULL,
+                        `ownerUid` TEXT NOT NULL DEFAULT '',
+                        `period` TEXT NOT NULL,
+                        `periodKey` TEXT NOT NULL,
+                        `startMs` INTEGER NOT NULL,
+                        `endMs` INTEGER NOT NULL,
+                        `totalListeningMs` INTEGER NOT NULL,
+                        `totalPlays` INTEGER NOT NULL,
+                        `statsJson` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `syncedToCloud` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`snapshotKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrapped_snapshots_ownerUid` ON `wrapped_snapshots` (`ownerUid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrapped_snapshots_period_periodKey` ON `wrapped_snapshots` (`period`, `periodKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrapped_snapshots_syncedToCloud` ON `wrapped_snapshots` (`syncedToCloud`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: NovaDatabase? = null
 
@@ -162,7 +198,7 @@ abstract class NovaDatabase : RoomDatabase() {
                     NovaDatabase::class.java,
                     "nova_music.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

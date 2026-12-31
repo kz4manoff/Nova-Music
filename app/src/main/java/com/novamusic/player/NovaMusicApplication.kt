@@ -37,6 +37,8 @@ import com.novamusic.player.update.AndroidUpdateNotifier
 import com.novamusic.player.update.FcmUpdatePushManager
 import com.novamusic.player.update.UpdateManager
 import com.novamusic.player.widget.NovaWidgetCoordinator
+import com.novamusic.player.wrapped.ListeningStatsCloudSyncManager
+import com.novamusic.player.wrapped.ListeningStatsSyncWorker
 import com.novamusic.player.wrapped.ListeningTracker
 import com.novamusic.player.wrapped.WrappedRepository
 import android.content.pm.PackageManager
@@ -59,9 +61,17 @@ class AppContainer(context: Context) {
         database = database,
         preferences = preferencesRepository
     )
-    val wrappedRepository: WrappedRepository = WrappedRepository(database.listeningDao())
-    val listeningTracker: ListeningTracker = ListeningTracker(
-        persistCallback = { event -> wrappedRepository.persistListeningSession(event) }
+    private val statsDeviceId: String = "${Build.MANUFACTURER}-${Build.MODEL}".take(64)
+    val listeningStatsCloudSyncManager: ListeningStatsCloudSyncManager = ListeningStatsCloudSyncManager(
+        context = appContext,
+        listeningDao = database.listeningDao(),
+        wrappedSnapshotDao = database.wrappedSnapshotDao()
+    )
+    val wrappedRepository: WrappedRepository = WrappedRepository(
+        listeningDao = database.listeningDao(),
+        wrappedSnapshotDao = database.wrappedSnapshotDao(),
+        cloudSyncManager = listeningStatsCloudSyncManager,
+        onEventPersistedOffline = { ListeningStatsSyncWorker.enqueueImmediate(appContext) }
     )
     val equalizerManager: EqualizerManager = EqualizerManager(preferencesRepository)
     val audioEffectsManager: AudioEffectsManager = AudioEffectsManager(preferencesRepository)
@@ -73,13 +83,25 @@ class AppContainer(context: Context) {
         musicRepository = musicRepository,
         preferencesRepository = preferencesRepository,
         equalizerManager = equalizerManager,
-        audioEffectsManager = audioEffectsManager
+        audioEffectsManager = audioEffectsManager,
+        listeningStatsSyncManager = listeningStatsCloudSyncManager
     )
     val authManager: NovaAuthManager = NovaAuthManager(
         context = appContext,
         entitlementRepository = entitlementRepository,
         cloudSyncRepository = cloudSyncRepository,
-        rewardsRepository = rewardsRepository
+        rewardsRepository = rewardsRepository,
+        onAuthUidChanged = { nextUid ->
+            wrappedRepository.setActiveUid(nextUid)
+            if (!nextUid.isNullOrBlank()) {
+                ListeningStatsSyncWorker.enqueueImmediate(appContext)
+            }
+        }
+    )
+    val listeningTracker: ListeningTracker = ListeningTracker(
+        persistCallback = { event -> wrappedRepository.persistListeningSession(event) },
+        ownerUidProvider = { authManager.currentUid.orEmpty() },
+        deviceId = statsDeviceId
     )
     val premiumFeatureManager: PremiumFeatureManager = PremiumFeatureManager(
         currentUidProvider = { authManager.currentUid }
@@ -233,8 +255,9 @@ class NovaMusicApplication : Application() {
                 }
             }
         }
-        Log.i("NovaMusicApp", "Application started; triggering automatic FCM registration sync.")
+        Log.i("NovaMusicApp", "Application started; triggering automatic FCM & stats sync.")
         container.fcmUpdatePushManager.ensureRegisteredAsync()
+        ListeningStatsSyncWorker.schedulePeriodic(this)
     }
 
     companion object {

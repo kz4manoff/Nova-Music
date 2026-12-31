@@ -11,6 +11,7 @@ import com.novamusic.player.audio.EqualizerManager
 import com.novamusic.player.data.preferences.PreferencesRepository
 import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.database.NovaDatabase
+import com.novamusic.player.wrapped.ListeningStatsCloudSyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,7 +37,8 @@ class NovaCloudSyncRepository(
     private val musicRepository: MusicRepository,
     private val preferencesRepository: PreferencesRepository,
     private val equalizerManager: EqualizerManager,
-    private val audioEffectsManager: AudioEffectsManager
+    private val audioEffectsManager: AudioEffectsManager,
+    private val listeningStatsSyncManager: ListeningStatsCloudSyncManager? = null
 ) {
     private val appContext: Context = context.applicationContext
 
@@ -179,6 +181,12 @@ class NovaCloudSyncRepository(
                 SetOptions.merge()
             ).await()
             syncedSections.add("History")
+
+            // 6. Full permanent listening statistics, period rollups & Wrapped snapshots
+            val statsResult = listeningStatsSyncManager?.syncAndRestore(requestedUid)
+            if (statsResult?.success == true) {
+                syncedSections.add("Listening Stats & Wrapped")
+            }
 
             if (auth.currentUser?.uid != requestedUid) {
                 resetState()

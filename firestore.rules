@@ -171,6 +171,119 @@ service cloud.firestore {
         && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
     }
 
+    function isValidListeningEvent(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'uid', 'sessionId', 'songId', 'trackKey', 'title', 'artist', 'album', 'albumId',
+          'genre', 'artworkUri', 'trackDurationMs', 'listenedMs', 'startedAtMs', 'endedAtMs',
+          'localYear', 'localMonth', 'localDayKey', 'hourOfDay', 'countedPlay', 'completed',
+          'skipped', 'deviceId', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'sessionId', 'songId', 'trackKey', 'title', 'artist', 'album', 'albumId',
+          'genre', 'artworkUri', 'trackDurationMs', 'listenedMs', 'startedAtMs', 'endedAtMs',
+          'localYear', 'localMonth', 'localDayKey', 'hourOfDay', 'countedPlay', 'completed',
+          'skipped', 'deviceId', 'updatedAtMs'
+        ])
+        && data.uid == userId
+        && data.sessionId == sessionId
+        && data.songId is int && data.songId >= 0
+        && data.trackKey is string && data.trackKey.size() <= 240
+        && data.title is string && data.title.size() <= 200
+        && data.artist is string && data.artist.size() <= 200
+        && data.album is string && data.album.size() <= 200
+        && data.albumId is int && data.albumId >= 0
+        && data.genre is string && data.genre.size() <= 80
+        && data.artworkUri is string && data.artworkUri.size() <= 500
+        && data.trackDurationMs is int && data.trackDurationMs >= 0 && data.trackDurationMs <= 86400000
+        && data.listenedMs is int && data.listenedMs >= 0 && data.listenedMs <= 86400000
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.endedAtMs is int && data.endedAtMs >= data.startedAtMs
+        && data.localYear is int && data.localYear >= 2000 && data.localYear <= 2100
+        && data.localMonth is int && data.localMonth >= 1 && data.localMonth <= 12
+        && data.localDayKey is int && data.localDayKey >= 20000101 && data.localDayKey <= 21001231
+        && data.hourOfDay is int && data.hourOfDay >= 0 && data.hourOfDay <= 23
+        && data.countedPlay is bool
+        && data.completed is bool
+        && data.skipped is bool
+        && data.deviceId is string && data.deviceId.size() <= 80
+        && data.updatedAtMs is int && data.updatedAtMs >= 0;
+    }
+
+    function isValidListeningStats(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'totalListeningMs', 'totalPlays', 'totalSessions', 'completedPlays',
+          'skippedCount', 'uniqueTracks', 'uniqueArtists', 'activeDaysCount',
+          'topTracksJson', 'topArtistsJson', 'topAlbumsJson', 'topGenresJson',
+          'hourlyMsJson', 'updatedAtEpochMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'totalListeningMs', 'totalPlays', 'totalSessions', 'completedPlays',
+          'skippedCount', 'uniqueTracks', 'uniqueArtists', 'activeDaysCount',
+          'topTracksJson', 'topArtistsJson', 'topAlbumsJson', 'topGenresJson',
+          'hourlyMsJson', 'updatedAtEpochMs'
+        ])
+        && data.uid == userId
+        && data.totalListeningMs is int && data.totalListeningMs >= 0
+        && data.totalPlays is int && data.totalPlays >= 0
+        && data.totalSessions is int && data.totalSessions >= 0
+        && data.completedPlays is int && data.completedPlays >= 0
+        && data.skippedCount is int && data.skippedCount >= 0
+        && data.uniqueTracks is int && data.uniqueTracks >= 0
+        && data.uniqueArtists is int && data.uniqueArtists >= 0
+        && data.activeDaysCount is int && data.activeDaysCount >= 0
+        && data.topTracksJson is string && data.topTracksJson.size() <= 40000
+        && data.topArtistsJson is string && data.topArtistsJson.size() <= 40000
+        && data.topAlbumsJson is string && data.topAlbumsJson.size() <= 40000
+        && data.topGenresJson is string && data.topGenresJson.size() <= 20000
+        && data.hourlyMsJson is string && data.hourlyMsJson.size() <= 2000
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidListeningPeriod(data, userId, periodKey) {
+      return data.keys().hasAll([
+          'uid', 'periodKey', 'periodType', 'totalListeningMs', 'totalPlays',
+          'totalSessions', 'completedPlays', 'skippedCount', 'uniqueTracks',
+          'uniqueArtists', 'updatedAtEpochMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'periodKey', 'periodType', 'totalListeningMs', 'totalPlays',
+          'totalSessions', 'completedPlays', 'skippedCount', 'uniqueTracks',
+          'uniqueArtists', 'updatedAtEpochMs'
+        ])
+        && data.uid == userId
+        && data.periodKey == periodKey
+        && data.periodType in ['day', 'month', 'year']
+        && data.totalListeningMs is int && data.totalListeningMs >= 0
+        && data.totalPlays is int && data.totalPlays >= 0
+        && data.totalSessions is int && data.totalSessions >= 0
+        && data.completedPlays is int && data.completedPlays >= 0
+        && data.skippedCount is int && data.skippedCount >= 0
+        && data.uniqueTracks is int && data.uniqueTracks >= 0
+        && data.uniqueArtists is int && data.uniqueArtists >= 0
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
+    function isValidWrappedSnapshot(data, userId, snapshotKey) {
+      return data.keys().hasAll([
+          'uid', 'snapshotKey', 'period', 'periodKey', 'startMs', 'endMs',
+          'totalListeningMs', 'totalPlays', 'statsJson', 'updatedAtEpochMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'snapshotKey', 'period', 'periodKey', 'startMs', 'endMs',
+          'totalListeningMs', 'totalPlays', 'statsJson', 'updatedAtEpochMs'
+        ])
+        && data.uid == userId
+        && data.snapshotKey == snapshotKey
+        && data.period is string && data.period.size() >= 1 && data.period.size() <= 40
+        && data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 64
+        && data.startMs is int && data.startMs >= 0
+        && data.endMs is int && data.endMs >= data.startMs
+        && data.totalListeningMs is int && data.totalListeningMs >= 0
+        && data.totalPlays is int && data.totalPlays >= 0
+        && data.statsJson is string && data.statsJson.size() <= 32000
+        && data.updatedAtEpochMs is int && data.updatedAtEpochMs >= 0;
+    }
+
     // ---- Root User Document (read-only for owner; server/Admin SDK writes only) ----
     // Supports manual/permanent Studio PRO grants stored directly on /users/{uid}
     // with fields such as: isPro, permanent, expiresAtEpochMs, subscriptionStatus,
@@ -367,6 +480,55 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['recentSongIds', 'totalTrackedCount', 'updatedAtEpochMs']);
       allow delete: if isOwner(userId);
+    }
+
+    // ---- Permanent Per-UID Cloud Listening Statistics & Wrapped Snapshots ----
+    // Strictly isolated to the authenticated owner UID. Clients may never write
+    // cross-account documents or modify immutable identity keys.
+    match /users/{userId}/private/listeningEvents/items/{sessionId} {
+      allow get: if isOwner(userId) && isValidId(sessionId);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create: if isOwner(userId) && isValidId(sessionId) && isValidListeningEvent(incoming(), userId, sessionId);
+      allow update: if isOwner(userId)
+        && isValidId(sessionId)
+        && isValidListeningEvent(incoming(), userId, sessionId)
+        && incoming().uid == existing().uid
+        && incoming().sessionId == existing().sessionId;
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+
+    match /users/{userId}/private/listeningStats {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidListeningStats(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidListeningStats(incoming(), userId)
+        && incoming().uid == existing().uid;
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/private/listeningPeriods/items/{periodKey} {
+      allow get: if isOwner(userId) && isValidId(periodKey);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create: if isOwner(userId) && isValidId(periodKey) && isValidListeningPeriod(incoming(), userId, periodKey);
+      allow update: if isOwner(userId)
+        && isValidId(periodKey)
+        && isValidListeningPeriod(incoming(), userId, periodKey)
+        && incoming().uid == existing().uid
+        && incoming().periodKey == existing().periodKey;
+      allow delete: if isOwner(userId) && isValidId(periodKey);
+    }
+
+    match /users/{userId}/private/wrappedSnapshots/items/{snapshotKey} {
+      allow get: if isOwner(userId) && isValidId(snapshotKey);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create: if isOwner(userId) && isValidId(snapshotKey) && isValidWrappedSnapshot(incoming(), userId, snapshotKey);
+      allow update: if isOwner(userId)
+        && isValidId(snapshotKey)
+        && isValidWrappedSnapshot(incoming(), userId, snapshotKey)
+        && incoming().uid == existing().uid
+        && incoming().snapshotKey == existing().snapshotKey;
+      allow delete: if isOwner(userId) && isValidId(snapshotKey);
     }
 
     // Default deny-all fallback

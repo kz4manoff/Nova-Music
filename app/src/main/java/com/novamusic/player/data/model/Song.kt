@@ -31,7 +31,8 @@ data class Song(
     val licenseLabel: String? = null,
     val licenseUrl: String? = null,
     val localCachePath: String? = null,
-    val isDownloaded: Boolean = false
+    val isDownloaded: Boolean = false,
+    val videoArtworkUrl: String? = null
 ) {
     val fileExtension: String
         get() = path.substringAfterLast('.', missingDelimiterValue = "")
@@ -95,16 +96,34 @@ data class PlaylistWithSongs(
 )
 
 @Immutable
+data class LyricsWord(
+    val timestampMs: Long,
+    val endTimestampMs: Long? = null,
+    val text: String,
+    val isEstimated: Boolean = false
+)
+
+enum class LyricsSyncPrecision {
+    NONE,
+    LINE,
+    WORD_ESTIMATED,
+    WORD_EXACT
+}
+
+@Immutable
 data class LyricsLine(
     val timestampMs: Long?,
-    val text: String
+    val text: String,
+    val words: List<LyricsWord> = emptyList(),
+    val endTimestampMs: Long? = null
 )
 
 @Immutable
 data class LyricsResult(
     val lines: List<LyricsLine>,
     val isSynchronized: Boolean,
-    val source: LyricsSource
+    val source: LyricsSource,
+    val syncPrecision: LyricsSyncPrecision = if (isSynchronized) LyricsSyncPrecision.LINE else LyricsSyncPrecision.NONE
 )
 
 enum class LyricsSource {

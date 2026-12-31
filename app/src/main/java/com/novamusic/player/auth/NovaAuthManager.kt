@@ -46,7 +46,8 @@ class NovaAuthManager(
     context: Context,
     private val entitlementRepository: EntitlementRepository,
     private val cloudSyncRepository: NovaCloudSyncRepository,
-    private val rewardsRepository: RewardsRepository? = null
+    private val rewardsRepository: RewardsRepository? = null,
+    private val onAuthUidChanged: ((String?) -> Unit)? = null
 ) {
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -81,6 +82,7 @@ class NovaAuthManager(
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
             rewardsRepository?.resetState()
+            onAuthUidChanged?.invoke(null)
             _uiState.value = _uiState.value.copy(
                 isInitialized = true,
                 isLoading = false,
@@ -101,6 +103,7 @@ class NovaAuthManager(
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
             rewardsRepository?.resetState()
+            onAuthUidChanged?.invoke(profile.uid)
         }
         _uiState.value = _uiState.value.copy(
             isInitialized = true,

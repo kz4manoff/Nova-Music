@@ -205,10 +205,11 @@ data class LiquidGlassNavTab(
 )
 
 /**
- * Full-bleed Dynamic Animated Red & Black Atmospheric Backdrop:
- * - Permanent deep pure black (#000000 / #050505) canvas base
- * - Soft, slow-drifting crimson light orbs (15s, 18s, 20s seamless sinusoidal cycles)
- * - Gentle flowing red light mist waves across the background without heavy blur overhead
+ * Full-bleed Dynamic Artwork-Reactive Atmospheric Backdrop:
+ * - Permanent deep black canvas base with crisp readability vignette
+ * - Optional blurred album artwork layer (hardware RenderEffect on API 31+, soft tint fallback below)
+ * - Slow-drifting ambient light orbs driven by the active track's extracted dominant colors
+ *   (blue, green, purple, yellow, red, etc.) with subtle NOVA red brand continuity
  * - Lifecycle-aware (pauses in background), reduced-motion aware, and zero-recomposition in Canvas
  */
 @Composable
@@ -247,15 +248,35 @@ fun LiquidGlassBackdrop(
     val clampedIntensity = intensity.coerceIn(0.45f, 1.45f)
     val playBoost = if (isPlaying) 1.18f else 0.94f
 
-    val orbRedPrimary = lerp(NovaRedPrimary, palette.primary, 0.35f)
-    val orbRedSecondary = lerp(NovaRedSecondary, palette.secondary, 0.40f)
-    val orbRedMist = lerp(NovaRedMist, NovaRedGlow, 0.25f)
+    // Full-spectrum extracted artwork colors with a very subtle NOVA red brand thread (~10%)
+    val orbPrimary = lerp(palette.primary, palette.brandAccent, 0.10f)
+    val orbSecondary = palette.secondary
+    val orbGlow = lerp(palette.glow, palette.primary, 0.25f)
+    val deepTint = palette.deepTint
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseBlack)
     ) {
+        if (artworkUri != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            coil.compose.AsyncImage(
+                model = artworkUri,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (0.24f * clampedIntensity).coerceIn(0.10f, 0.34f)
+                        renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                            92f,
+                            92f,
+                            android.graphics.Shader.TileMode.CLAMP
+                        ).asComposeRenderEffect()
+                    }
+            )
+        }
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -269,7 +290,7 @@ fun LiquidGlassBackdrop(
             val a3 = (t / 20f) * tau
             val wavePhase = (t / 12f) * tau
 
-            // 1. Large upper-left / top-center vibrant red ambient orb
+            // 1. Large upper-left / top-center dominant artwork color ambient orb
             val orb1Center = Offset(
                 x = w * (0.24f + 0.18f * cos(a1)),
                 y = h * (0.16f + 0.09f * sin(a1))
@@ -278,8 +299,8 @@ fun LiquidGlassBackdrop(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        orbRedPrimary.copy(alpha = (0.23f * playBoost * clampedIntensity).coerceAtMost(0.38f)),
-                        orbRedSecondary.copy(alpha = (0.10f * playBoost * clampedIntensity).coerceAtMost(0.18f)),
+                        orbPrimary.copy(alpha = (0.25f * playBoost * clampedIntensity).coerceAtMost(0.42f)),
+                        orbSecondary.copy(alpha = (0.11f * playBoost * clampedIntensity).coerceAtMost(0.20f)),
                         Color.Transparent
                     ),
                     center = orb1Center,
@@ -289,7 +310,7 @@ fun LiquidGlassBackdrop(
                 center = orb1Center
             )
 
-            // 2. Large lower-right deep crimson orb orbiting counter-phase
+            // 2. Large lower-right secondary artwork color orb orbiting counter-phase
             val orb2Center = Offset(
                 x = w * (0.78f + 0.18f * sin(a2)),
                 y = h * (0.72f + 0.11f * cos(a2))
@@ -298,8 +319,8 @@ fun LiquidGlassBackdrop(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        orbRedSecondary.copy(alpha = (0.24f * clampedIntensity).coerceAtMost(0.36f)),
-                        NovaCrimsonTint.copy(alpha = (0.16f * clampedIntensity).coerceAtMost(0.26f)),
+                        orbSecondary.copy(alpha = (0.26f * clampedIntensity).coerceAtMost(0.40f)),
+                        deepTint.copy(alpha = (0.20f * clampedIntensity).coerceAtMost(0.32f)),
                         Color.Transparent
                     ),
                     center = orb2Center,
@@ -309,7 +330,7 @@ fun LiquidGlassBackdrop(
                 center = orb2Center
             )
 
-            // 3. Soft center-mid crimson atmospheric glow breathing subtly
+            // 3. Soft center-mid glow breathing subtly with track accent
             val breathe = 0.88f + 0.12f * sin(a3)
             val orb3Center = Offset(
                 x = w * (0.50f + 0.14f * cos(a3 * 1f)),
@@ -319,7 +340,7 @@ fun LiquidGlassBackdrop(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        orbRedMist.copy(alpha = (0.14f * playBoost * clampedIntensity).coerceAtMost(0.24f)),
+                        orbGlow.copy(alpha = (0.15f * playBoost * clampedIntensity).coerceAtMost(0.26f)),
                         Color.Transparent
                     ),
                     center = orb3Center,
@@ -329,7 +350,7 @@ fun LiquidGlassBackdrop(
                 center = orb3Center
             )
 
-            // 4. Flowing crimson light mist wave across mid-frame
+            // 4. Flowing chromatic light mist wave across mid-frame
             val waveBaseY = h * 0.36f
             val waveAmp = h * 0.055f
             val waveBandH = h * 0.26f
@@ -354,8 +375,8 @@ fun LiquidGlassBackdrop(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        orbRedPrimary.copy(alpha = (0.055f * playBoost * clampedIntensity).coerceAtMost(0.11f)),
-                        orbRedSecondary.copy(alpha = (0.035f * clampedIntensity).coerceAtMost(0.08f)),
+                        orbPrimary.copy(alpha = (0.06f * playBoost * clampedIntensity).coerceAtMost(0.12f)),
+                        orbSecondary.copy(alpha = (0.04f * clampedIntensity).coerceAtMost(0.09f)),
                         Color.Transparent
                     ),
                     startY = waveBaseY - waveAmp,

@@ -99,11 +99,13 @@ import com.novamusic.player.ui.effects.AudioEffectsScreen
 import com.novamusic.player.ui.effects.AudioEffectsViewModel
 import com.novamusic.player.ui.equalizer.EqualizerScreen
 import com.novamusic.player.ui.equalizer.EqualizerViewModel
+import com.novamusic.player.ui.history.ListeningHistoryScreen
 import com.novamusic.player.ui.home.HomeScreen
 import com.novamusic.player.ui.home.HomeViewModel
 import com.novamusic.player.ui.library.CollectionDetailScreen
 import com.novamusic.player.ui.library.LibraryScreen
 import com.novamusic.player.ui.library.LibraryViewModel
+import com.novamusic.player.ui.support.HelpSupportScreen
 import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.ui.player.LyricsScreen
 import com.novamusic.player.ui.player.NowPlayingScreen
@@ -297,7 +299,7 @@ fun NovaMainAppShell(
             },
             onOpenStudioPro = openStudioPro,
             onOpenListeningHistory = {
-                navController.navigate(NovaDestinations.WRAPPED) { launchSingleTop = true }
+                navController.navigate(NovaDestinations.LISTENING_HISTORY) { launchSingleTop = true }
             },
             onOpenPlaylists = { navigateTab(NovaDestinations.PLAYLISTS) },
             onOpenFavorites = {
@@ -307,7 +309,7 @@ fun NovaMainAppShell(
                 navController.navigate(NovaDestinations.SETTINGS) { launchSingleTop = true }
             },
             onOpenHelpSupport = {
-                navController.navigate(NovaDestinations.SETTINGS_ABOUT) { launchSingleTop = true }
+                navController.navigate(NovaDestinations.HELP_SUPPORT) { launchSingleTop = true }
             },
             onOpenPrivacy = {
                 navController.navigate(NovaDestinations.SETTINGS_PRIVACY) { launchSingleTop = true }
@@ -837,6 +839,35 @@ fun NovaMainAppShell(
                         WrappedScreen(
                             viewModel = wrappedViewModel,
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(NovaDestinations.LISTENING_HISTORY) {
+                        ListeningHistoryScreen(
+                            wrappedRepository = container.wrappedRepository,
+                            musicRepository = container.musicRepository,
+                            playerManager = container.audioPlayerManager,
+                            onBack = { navController.popBackStack() },
+                            onOpenWrapped = {
+                                navController.navigate(NovaDestinations.WRAPPED) { launchSingleTop = true }
+                            },
+                            bottomContentPadding = miniPlayerHeight
+                        )
+                    }
+
+                    composable(NovaDestinations.HELP_SUPPORT) {
+                        HelpSupportScreen(
+                            authState = accountState,
+                            wrappedRepository = container.wrappedRepository,
+                            onBack = { navController.popBackStack() },
+                            onOpenPrivacy = {
+                                navController.navigate(NovaDestinations.SETTINGS_PRIVACY) { launchSingleTop = true }
+                            },
+                            onOpenAbout = {
+                                navController.navigate(NovaDestinations.SETTINGS_ABOUT) { launchSingleTop = true }
+                            },
+                            onOpenUpdates = openUpdatesDestination,
+                            bottomContentPadding = miniPlayerHeight
                         )
                     }
 

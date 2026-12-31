@@ -39,6 +39,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
@@ -204,11 +206,29 @@ fun WrappedScreen(
                         color = Color.White
                     )
                     Text(
-                        text = stats?.periodRange?.subtitle ?: "Listening Insights",
+                        text = buildString {
+                            append(stats?.periodRange?.subtitle ?: "Listening Insights")
+                            uiState.lastSyncLabel?.takeIf { it.isNotBlank() }?.let {
+                                append(" • ")
+                                append(it)
+                            }
+                        },
                         style = NovaMonoTelemetry.copy(fontSize = 10.sp),
-                        color = dynamicPalette.glow
+                        color = dynamicPalette.glow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                LiquidGlassIconButton(
+                    icon = if (uiState.isSyncingCloud) Icons.Rounded.CloudSync else Icons.Rounded.CloudDone,
+                    contentDescription = "Sync Wrapped from cloud",
+                    onClick = { viewModel.refreshFromCloud() },
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                    tint = if (uiState.isSignedInForCloud) dynamicPalette.glow else Color.White.copy(alpha = 0.55f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
 
                 if (stats?.hasData == true) {
                     LiquidGlassIconButton(
@@ -241,14 +261,14 @@ fun WrappedScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(WrappedPeriod.entries) { period ->
-                    val selected = uiState.selectedPeriod == period
+                    val selected = uiState.selectedSnapshotKey == null && uiState.selectedPeriod == period
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(14.dp),
                         highlighted = selected,
                         accentTint = dynamicPalette.primary,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         onClick = {
-                            if (uiState.selectedPeriod != period) {
+                            if (uiState.selectedSnapshotKey != null || uiState.selectedPeriod != period) {
                                 viewModel.selectPeriod(period)
                                 scope.launch { pagerState.scrollToPage(0) }
                             }
@@ -261,6 +281,35 @@ fun WrappedScreen(
                             ),
                             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f)
                         )
+                    }
+                }
+            }
+
+            // Historical Cloud Snapshots Strip (shown when archived snapshots exist)
+            if (uiState.historicalSnapshots.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(uiState.historicalSnapshots, key = { it.snapshotKey }) { snap ->
+                        val isSelected = uiState.selectedSnapshotKey == snap.snapshotKey
+                        val prettyLabel = "${snap.period.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }} • ${snap.periodKey}"
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(12.dp),
+                            highlighted = isSelected,
+                            accentTint = dynamicPalette.glow,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                            onClick = {
+                                viewModel.selectHistoricalSnapshot(if (isSelected) null else snap.snapshotKey)
+                                scope.launch { pagerState.scrollToPage(0) }
+                            }
+                        ) {
+                            Text(
+                                text = prettyLabel,
+                                style = NovaMonoTelemetry.copy(fontSize = 9.5.sp),
+                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.68f)
+                            )
+                        }
                     }
                 }
             }

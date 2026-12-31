@@ -13,6 +13,7 @@ import com.novamusic.player.database.entities.PlaybackHistoryEntity
 import com.novamusic.player.database.entities.PlaylistEntity
 import com.novamusic.player.database.entities.PlaylistSongCrossRef
 import com.novamusic.player.database.entities.TrackLyricsEntity
+import com.novamusic.player.database.entities.WrappedSnapshotEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -169,13 +170,33 @@ interface ListeningDao {
     suspend fun upsertSessionEvent(entity: ListeningEventEntity) {
         val existing = getBySessionId(entity.sessionId)
         val merged = if (existing != null) {
+            // Never overwrite one authenticated user's session record with another UID.
+            val preservedOwner = when {
+                existing.ownerUid.isNotBlank() && entity.ownerUid.isNotBlank() && existing.ownerUid != entity.ownerUid ->
+                    existing.ownerUid
+                entity.ownerUid.isNotBlank() -> entity.ownerUid
+                else -> existing.ownerUid
+            }
+            val nextListenedMs = maxOf(existing.listenedMs, entity.listenedMs)
+            val nextEndedAtMs = maxOf(existing.endedAtMs, entity.endedAtMs)
+            val nextCounted = existing.countedPlay || entity.countedPlay
+            val nextCompleted = existing.completed || entity.completed
+            val changed = nextListenedMs != existing.listenedMs ||
+                nextCounted != existing.countedPlay ||
+                nextCompleted != existing.completed ||
+                preservedOwner != existing.ownerUid
             entity.copy(
                 id = existing.id,
-                listenedMs = maxOf(existing.listenedMs, entity.listenedMs),
-                endedAtMs = maxOf(existing.endedAtMs, entity.endedAtMs),
-                countedPlay = existing.countedPlay || entity.countedPlay,
-                completed = existing.completed || entity.completed,
-                skipped = if (existing.completed || entity.completed) false else (existing.skipped || entity.skipped)
+                listenedMs = nextListenedMs,
+                startedAtMs = minOf(existing.startedAtMs, entity.startedAtMs),
+                endedAtMs = nextEndedAtMs,
+                countedPlay = nextCounted,
+                completed = nextCompleted,
+                skipped = if (nextCompleted) false else (existing.skipped || entity.skipped),
+                ownerUid = preservedOwner,
+                syncedToCloud = if (entity.syncedToCloud) true else if (changed) false else existing.syncedToCloud,
+                deviceId = entity.deviceId.ifBlank { existing.deviceId },
+                updatedAtMs = maxOf(existing.updatedAtMs, entity.updatedAtMs)
             )
         } else {
             entity
@@ -186,8 +207,26 @@ interface ListeningDao {
     @Query("SELECT * FROM listening_events WHERE startedAtMs >= :startMs AND startedAtMs <= :endMs ORDER BY startedAtMs DESC")
     fun observeEventsBetween(startMs: Long, endMs: Long): Flow<List<ListeningEventEntity>>
 
+    @Query("SELECT * FROM listening_events WHERE ownerUid = :ownerUid AND startedAtMs >= :startMs AND startedAtMs <= :endMs ORDER BY startedAtMs DESC")
+    fun observeEventsBetweenForUid(ownerUid: String, startMs: Long, endMs: Long): Flow<List<ListeningEventEntity>>
+
     @Query("SELECT * FROM listening_events WHERE startedAtMs >= :startMs AND startedAtMs <= :endMs ORDER BY startedAtMs DESC")
     suspend fun getEventsBetween(startMs: Long, endMs: Long): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events WHERE ownerUid = :ownerUid AND startedAtMs >= :startMs AND startedAtMs <= :endMs ORDER BY startedAtMs DESC")
+    suspend fun getEventsBetweenForUid(ownerUid: String, startMs: Long, endMs: Long): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events WHERE ownerUid = :ownerUid ORDER BY startedAtMs DESC LIMIT :limit")
+    fun observeRecentEventsForUid(ownerUid: String, limit: Int = 500): Flow<List<ListeningEventEntity>>
+
+    @Query("SELECT * FROM listening_events WHERE ownerUid = :ownerUid AND syncedToCloud = 0 ORDER BY startedAtMs ASC LIMIT :limit")
+    suspend fun getUnsyncedEventsForUid(ownerUid: String, limit: Int = 200): List<ListeningEventEntity>
+
+    @Query("UPDATE listening_events SET syncedToCloud = 1 WHERE sessionId IN (:sessionIds) AND ownerUid = :ownerUid")
+    suspend fun markEventsSynced(ownerUid: String, sessionIds: List<String>)
+
+    @Query("UPDATE listening_events SET ownerUid = :ownerUid, syncedToCloud = 0 WHERE ownerUid = ''")
+    suspend fun adoptLegacyUnownedEvents(ownerUid: String): Int
 
     @Query("SELECT MIN(startedAtMs) FROM listening_events")
     suspend fun getEarliestTimestampMs(): Long?
@@ -195,6 +234,36 @@ interface ListeningDao {
     @Query("SELECT COUNT(*) FROM listening_events")
     suspend fun getTotalEventCount(): Int
 
+    @Query("SELECT COUNT(*) FROM listening_events WHERE ownerUid = :ownerUid")
+    suspend fun getTotalEventCountForUid(ownerUid: String): Int
+
+    @Query("DELETE FROM listening_events WHERE sessionId = :sessionId AND ownerUid = :ownerUid")
+    suspend fun deleteEventForUid(ownerUid: String, sessionId: String)
+
+    @Query("DELETE FROM listening_events WHERE ownerUid = :ownerUid")
+    suspend fun clearAllListeningEventsForUid(ownerUid: String)
+
     @Query("DELETE FROM listening_events")
     suspend fun clearAllListeningEvents()
+}
+
+@Dao
+interface WrappedSnapshotDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshot(snapshot: WrappedSnapshotEntity)
+
+    @Query("SELECT * FROM wrapped_snapshots WHERE ownerUid = :ownerUid ORDER BY updatedAtMs DESC")
+    fun observeSnapshotsForUid(ownerUid: String): Flow<List<WrappedSnapshotEntity>>
+
+    @Query("SELECT * FROM wrapped_snapshots WHERE ownerUid = :ownerUid ORDER BY updatedAtMs DESC")
+    suspend fun getSnapshotsForUid(ownerUid: String): List<WrappedSnapshotEntity>
+
+    @Query("SELECT * FROM wrapped_snapshots WHERE ownerUid = :ownerUid AND syncedToCloud = 0 ORDER BY updatedAtMs ASC LIMIT :limit")
+    suspend fun getUnsyncedSnapshotsForUid(ownerUid: String, limit: Int = 50): List<WrappedSnapshotEntity>
+
+    @Query("UPDATE wrapped_snapshots SET syncedToCloud = 1 WHERE snapshotKey IN (:keys) AND ownerUid = :ownerUid")
+    suspend fun markSnapshotsSynced(ownerUid: String, keys: List<String>)
+
+    @Query("SELECT * FROM wrapped_snapshots WHERE snapshotKey = :snapshotKey AND ownerUid = :ownerUid LIMIT 1")
+    suspend fun getSnapshotByKey(ownerUid: String, snapshotKey: String): WrappedSnapshotEntity?
 }
