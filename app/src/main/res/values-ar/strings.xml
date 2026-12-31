@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rewards_welcome_title">هدية الترحيب — 7 أيام PRO</string>
+    <string name="rewards_welcome_granted">مرحبًا بك في NOVA MUSIC! حصلت على 7 أيام مجانية من Studio PRO.</string>
+    <string name="rewards_welcome_expired">انتهت فترة الترحيب المجانية لمدة 7 أيام.</string>
+    <string name="rewards_invite_title">دعوة الأصدقاء</string>
+    <string name="rewards_invite_subtitle">شارك رابط الدعوة الخاص بك. يحصل الأصدقاء الجدد على 24 ساعة من Studio PRO عند التسجيل.</string>
+    <string name="rewards_invite_code_label">رمز الدعوة الخاص بك</string>
+    <string name="rewards_invite_copy">نسخ</string>
+    <string name="rewards_invite_copied">تم النسخ</string>
+    <string name="rewards_invite_share">مشاركة رابط الدعوة</string>
+    <string name="rewards_invite_reward_active">مكافأة الدعوة نشطة</string>
+    <string name="rewards_redeem_title">استرداد رمز هدية</string>
+    <string name="rewards_redeem_subtitle">أدخل رمز الهدية أو العرض لتفعيل Studio PRO على حسابك.</string>
+    <string name="rewards_redeem_placeholder">NOVA-XXXX-XXXX-XXXX</string>
+    <string name="rewards_redeem_button">استرداد</string>
+    <string name="rewards_redeem_submitting">جارٍ التحقق…</string>
+    <string name="rewards_upgrade_official_cta">الترقية عبر الموقع الرسمي</string>
+    <string name="rewards_upgrade_official_note">اشترك في Studio PRO بأمان عبر nova-website-1tg.pages.dev باستخدام PayPal. تتم المزامنة تلقائيًا مع حسابك.</string>
+    <string name="rewards_refresh">تحديث المكافآت</string>
+</resources>

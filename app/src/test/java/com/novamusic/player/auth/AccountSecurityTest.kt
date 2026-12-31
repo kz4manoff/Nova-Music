@@ -697,5 +697,78 @@ class AccountSecurityTest {
         assertNotEquals(EntitlementVerificationStatus.VERIFIED_FREE, serverErrorUi.verificationStatus)
         assertEquals(EntitlementVerificationStatus.ERROR_SERVER, serverErrorUi.verificationStatus)
     }
-}
 
+    @Test
+    fun rewardSourcesRequireValidFutureExpirationAndFormatLabels() {
+        val now = 1_767_000_000_000L
+        val uid = "reward_user_001"
+
+        val activeWelcome = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "welcome_reward",
+                "serverVerified" to true,
+                "verifiedAtEpochMs" to now,
+                "expiresAtEpochMs" to now + NovaRewardsConfig.WELCOME_DURATION_MS
+            ),
+            nowEpochMs = now
+        )
+        assertTrue(activeWelcome.isActivePremium(uid, now))
+        assertTrue(activeWelcome.isTemporaryReward)
+        assertEquals("Welcome Reward (7 Days)", activeWelcome.sourceDisplayLabel)
+
+        val expiredWelcome = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "welcome_reward",
+                "serverVerified" to true,
+                "verifiedAtEpochMs" to now - 10_000L,
+                "expiresAtEpochMs" to now - 1_000L
+            ),
+            nowEpochMs = now
+        )
+        assertFalse(expiredWelcome.isActivePremium(uid, now))
+        assertEquals(SubscriptionEntitlement.STATUS_EXPIRED, expiredWelcome.status)
+
+        val missingExpiryReferral = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "referral_reward",
+                "serverVerified" to true,
+                "verifiedAtEpochMs" to now
+            ),
+            nowEpochMs = now
+        )
+        assertFalse(missingExpiryReferral.isActivePremium(uid, now))
+
+        val activeGift = EntitlementVerifier.fromServerMap(
+            expectedUid = uid,
+            fields = mapOf(
+                "uid" to uid,
+                "tier" to "PRO",
+                "status" to "active",
+                "source" to "gift_code",
+                "serverVerified" to true,
+                "verifiedAtEpochMs" to now,
+                "expiresAtEpochMs" to now + 3L * 24L * 60L * 60L * 1000L
+            ),
+            nowEpochMs = now
+        )
+        assertTrue(activeGift.isActivePremium(uid, now))
+        assertEquals("Gift Code", activeGift.sourceDisplayLabel)
+
+        assertEquals("https://nova-website-1tg.pages.dev/pro", NovaRewardsConfig.OFFICIAL_PRO_PURCHASE_URL)
+        assertEquals("7d left", RewardDurationFormatter.formatRemaining(NovaRewardsConfig.WELCOME_DURATION_MS))
+        assertEquals("1d left", RewardDurationFormatter.formatRemaining(NovaRewardsConfig.REFERRAL_DURATION_MS))
+        assertEquals("Expired", RewardDurationFormatter.formatRemaining(0L))
+    }
+}

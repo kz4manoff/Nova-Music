@@ -19,4 +19,24 @@
     <string name="widget_cd_previous">Previous track</string>
     <string name="widget_cd_play_pause">Play or pause</string>
     <string name="widget_cd_next">Next track</string>
+
+    <!-- Rewards, Invite & Redeem -->
+    <string name="rewards_welcome_title">Welcome Gift — 7 Days PRO</string>
+    <string name="rewards_welcome_granted">Welcome to NOVA MUSIC! You received 7 free days of Studio PRO.</string>
+    <string name="rewards_welcome_expired">Your 7-day welcome trial has ended.</string>
+    <string name="rewards_invite_title">Invite Friends</string>
+    <string name="rewards_invite_subtitle">Share your personal invite link. New friends receive 24 hours of Studio PRO after signing up.</string>
+    <string name="rewards_invite_code_label">Your Invite Code</string>
+    <string name="rewards_invite_copy">Copy</string>
+    <string name="rewards_invite_copied">Copied</string>
+    <string name="rewards_invite_share">Share Invite Link</string>
+    <string name="rewards_invite_reward_active">Friend invitation reward active</string>
+    <string name="rewards_redeem_title">Redeem a Gift Code</string>
+    <string name="rewards_redeem_subtitle">Enter your gift or promo code to unlock Studio PRO time on your account.</string>
+    <string name="rewards_redeem_placeholder">NOVA-XXXX-XXXX-XXXX</string>
+    <string name="rewards_redeem_button">Redeem</string>
+    <string name="rewards_redeem_submitting">Redeeming…</string>
+    <string name="rewards_upgrade_official_cta">Upgrade on Official Website</string>
+    <string name="rewards_upgrade_official_note">Purchase Studio PRO securely on nova-website-1tg.pages.dev via PayPal. Access syncs automatically to your Firebase account.</string>
+    <string name="rewards_refresh">Refresh Rewards</string>
 </resources>

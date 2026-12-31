@@ -1,11 +1,13 @@
 import {
   type FirestoreClient,
   adminGrantPath,
+  adminStatePath,
   entitlementPath,
   isValidFirestoreId,
   parseStoredEntitlement,
   sanitizeDocId,
 } from "../paypal/firestore";
+import { recomputeAndPersistUnifiedEntitlement } from "../rewards/engine";
 import type {
   EntitlementDocument,
   PayPalWebhookEnv,
@@ -230,6 +232,7 @@ export async function applyAdminEntitlementChange(params: {
       subscriptionStatus: "revoked",
     };
 
+    await db.setDocument(adminStatePath(req.uid), revokedDoc as unknown as Record<string, unknown>);
     await db.setDocument(entitlementPath(req.uid), revokedDoc as unknown as Record<string, unknown>);
     await db.setDocument(adminGrantPath(req.uid, grantId), {
       uid: req.uid,
@@ -303,7 +306,15 @@ export async function applyAdminEntitlementChange(params: {
     subscriptionStatus: "active",
   };
 
-  await db.setDocument(entitlementPath(req.uid), nextDoc as unknown as Record<string, unknown>);
+  await db.setDocument(adminStatePath(req.uid), nextDoc as unknown as Record<string, unknown>);
+  await recomputeAndPersistUnifiedEntitlement({
+    uid: req.uid,
+    env,
+    db,
+    nowEpochMs,
+    persist: true,
+    adminOverride: nextDoc,
+  });
   await db.setDocument(adminGrantPath(req.uid, grantId), {
     uid: req.uid,
     grantId,

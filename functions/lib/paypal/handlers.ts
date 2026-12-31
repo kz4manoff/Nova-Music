@@ -1,5 +1,6 @@
 import {
   type FirestoreClient,
+  billingStatePath,
   entitlementPath,
   isValidFirestoreId,
   parseStoredEntitlement,
@@ -11,6 +12,7 @@ import {
   transactionPath,
   webhookEventPath,
 } from "./firestore";
+import { recomputeAndPersistUnifiedEntitlement } from "../rewards/engine";
 import type {
   EntitlementDocument,
   EntitlementStatus,
@@ -524,11 +526,15 @@ export async function processVerifiedPayPalEvent(params: {
     }
 
     // Guard against stale, out-of-order webhook deliveries overwriting newer PayPal state.
+    const existingBilling = parseStoredEntitlement(await db.getDocument(billingStatePath(uid)));
+    const billingRef = existingBilling?.source === "paypal_server"
+      ? existingBilling
+      : (existing?.source === "paypal_server" ? existing : null);
+
     if (
-      existing &&
-      existing.source === "paypal_server" &&
-      typeof existing.lastEventTimeMs === "number" &&
-      existing.lastEventTimeMs > eventTimeMs
+      billingRef &&
+      typeof billingRef.lastEventTimeMs === "number" &&
+      billingRef.lastEventTimeMs > eventTimeMs
     ) {
       await db.setDocument(eventRefPath, {
         eventId,
@@ -545,7 +551,9 @@ export async function processVerifiedPayPalEvent(params: {
       };
     }
 
-    // Step 4: Compute new entitlement and persist entitlement + sanitized transaction record.
+    // Step 4: Compute new PayPal billing state, persist it independently, and recompute unified entitlement.
+    // This guarantees PayPal lifecycle events never wipe active Welcome/Referral/Gift rewards,
+    // and temporary reward expirations never wipe an active PayPal subscription.
     const { entitlement, txStatus, isSubscription } = computeNextEntitlement({
       uid,
       eventId,
@@ -553,7 +561,7 @@ export async function processVerifiedPayPalEvent(params: {
       eventTimeMs,
       nowEpochMs,
       resource,
-      existing,
+      existing: billingRef ?? existing,
       productId,
       transactionId,
     });
@@ -573,15 +581,24 @@ export async function processVerifiedPayPalEvent(params: {
       source: "paypal_server",
     };
 
-    await db.setDocument(entitlementPath(uid), entitlement as unknown as Record<string, unknown>);
+    await db.setDocument(billingStatePath(uid), entitlement as unknown as Record<string, unknown>);
+    const unified = await recomputeAndPersistUnifiedEntitlement({
+      uid,
+      env,
+      db,
+      nowEpochMs,
+      persist: true,
+      billingOverride: entitlement,
+    });
     await db.setDocument(transactionPath(uid, `${transactionId}_${sanitizeDocId(eventId).slice(0, 24)}`), serializeTransactionRecord(txRecord));
 
     await db.setDocument(eventRefPath, {
       eventId,
       eventType,
       uid,
-      tier: entitlement.tier,
-      entitlementStatus: entitlement.status,
+      tier: unified.entitlement.tier,
+      entitlementStatus: unified.entitlement.status,
+      billingStatus: entitlement.status,
       status: "processed",
       processedAtEpochMs: nowEpochMs,
       eventTimeMs,
@@ -593,8 +610,8 @@ export async function processVerifiedPayPalEvent(params: {
         ok: true,
         eventId,
         eventType,
-        tier: entitlement.tier,
-        status: entitlement.status,
+        tier: unified.entitlement.tier,
+        status: unified.entitlement.status,
       },
     };
   } catch (err) {

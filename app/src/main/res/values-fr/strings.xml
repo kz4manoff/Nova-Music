@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rewards_welcome_title">Cadeau de bienvenue — 7 jours PRO</string>
+    <string name="rewards_welcome_granted">Bienvenue sur NOVA MUSIC ! Vous avez reçu 7 jours gratuits de Studio PRO.</string>
+    <string name="rewards_welcome_expired">Votre essai de bienvenue de 7 jours est terminé.</string>
+    <string name="rewards_invite_title">Inviter des amis</string>
+    <string name="rewards_invite_subtitle">Partagez votre lien d\'invitation. Les nouveaux amis reçoivent 24 heures de Studio PRO après inscription.</string>
+    <string name="rewards_invite_code_label">Votre code d\'invitation</string>
+    <string name="rewards_invite_copy">Copier</string>
+    <string name="rewards_invite_copied">Copié</string>
+    <string name="rewards_invite_share">Partager le lien</string>
+    <string name="rewards_invite_reward_active">Récompense d\'invitation active</string>
+    <string name="rewards_redeem_title">Utiliser un code cadeau</string>
+    <string name="rewards_redeem_subtitle">Saisissez votre code cadeau pour ajouter du temps Studio PRO à votre compte.</string>
+    <string name="rewards_redeem_placeholder">NOVA-XXXX-XXXX-XXXX</string>
+    <string name="rewards_redeem_button">Utiliser</string>
+    <string name="rewards_redeem_submitting">Validation…</string>
+    <string name="rewards_upgrade_official_cta">Passer à PRO sur le site officiel</string>
+    <string name="rewards_upgrade_official_note">Achetez Studio PRO en toute sécurité sur nova-website-1tg.pages.dev via PayPal. Synchronisation automatique avec votre compte Firebase.</string>
+    <string name="rewards_refresh">Actualiser les récompenses</string>
+</resources>

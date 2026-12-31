@@ -61,7 +61,10 @@ export type EntitlementSource =
   | "founder_grant"
   | "admin"
   | "admin_grant"
-  | "manual";
+  | "manual"
+  | "welcome_reward"
+  | "referral_reward"
+  | "gift_code";
 
 export type EntitlementAccessType = "subscription" | "temporary" | "lifetime";
 
@@ -86,6 +89,12 @@ export interface EntitlementDocument {
   provider?: string;
   subscriptionStatus?: EntitlementStatus;
   paypalSubscriptionId?: string | null;
+  /** Unified entitlement metadata for coexisting rewards + paid/admin sources. */
+  billingActive?: boolean;
+  welcomeExpiresAtEpochMs?: number | null;
+  referralExpiresAtEpochMs?: number | null;
+  redeemExpiresAtEpochMs?: number | null;
+  activeSourcesCsv?: string;
   /** Server-side metadata to prevent older delayed webhooks from overwriting newer state. */
   lastEventTimeMs?: number;
   lastEventId?: string;

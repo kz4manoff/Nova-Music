@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
@@ -53,11 +54,14 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,10 +91,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import androidx.compose.ui.res.stringResource
+import com.novamusic.player.R
 import com.novamusic.player.auth.AccountProfile
 import com.novamusic.player.auth.AuthUiState
 import com.novamusic.player.auth.CloudSyncState
 import com.novamusic.player.auth.CloudSyncStatus
+import com.novamusic.player.auth.RewardDurationFormatter
+import com.novamusic.player.auth.RewardsUiState
 import com.novamusic.player.auth.SubscriptionTier
 import com.novamusic.player.ui.components.LiquidGlassButton
 import com.novamusic.player.ui.components.LiquidGlassIconButton
@@ -118,6 +126,7 @@ fun AccountScreen(
     onOpenStudioPro: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val rewardsState by viewModel.rewardsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val reducedMotion = LocalReducedMotion.current
@@ -125,11 +134,26 @@ fun AccountScreen(
 
     var showSignOutDialog by remember { mutableStateOf(false) }
     var uidCopied by remember { mutableStateOf(false) }
+    var referralCopied by remember { mutableStateOf(false) }
+    var giftCodeInput by remember { mutableStateOf("") }
 
     LaunchedEffect(uidCopied) {
         if (uidCopied) {
             delay(2_200L)
             uidCopied = false
+        }
+    }
+
+    LaunchedEffect(referralCopied) {
+        if (referralCopied) {
+            delay(2_200L)
+            referralCopied = false
+        }
+    }
+
+    LaunchedEffect(rewardsState.redeem.successMessage) {
+        if (!rewardsState.redeem.successMessage.isNullOrBlank()) {
+            giftCodeInput = ""
         }
     }
 
@@ -208,7 +232,34 @@ fun AccountScreen(
                     SignedInAccountContent(
                         profile = profile,
                         uiState = uiState,
+                        rewardsState = rewardsState,
                         uidCopied = uidCopied,
+                        referralCopied = referralCopied,
+                        giftCodeInput = giftCodeInput,
+                        onGiftCodeChange = { giftCodeInput = it.uppercase().take(40) },
+                        onRedeemGiftCode = {
+                            performHaptic()
+                            viewModel.redeemGiftCode(giftCodeInput)
+                        },
+                        onCopyReferralLink = {
+                            performHaptic()
+                            val link = rewardsState.referral.inviteLink ?: return@SignedInAccountContent
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("NOVA MUSIC Invite Link", link))
+                            referralCopied = true
+                        },
+                        onShareReferralLink = {
+                            performHaptic()
+                            viewModel.shareReferralLink(context)
+                        },
+                        onRefreshRewards = {
+                            performHaptic()
+                            viewModel.refreshRewards()
+                        },
+                        onOpenOfficialPro = {
+                            performHaptic()
+                            viewModel.openOfficialProPurchasePage(context)
+                        },
                         onCopyUid = {
                             performHaptic()
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -227,7 +278,7 @@ fun AccountScreen(
                                     onOpenStudioPro()
                                 }
                             } else {
-                                onOpenStudioPro()
+                                viewModel.openOfficialProPurchasePage(context)
                             }
                         },
                         onRestorePurchases = {
@@ -391,7 +442,16 @@ private fun GoogleSignInContent(
 private fun SignedInAccountContent(
     profile: AccountProfile,
     uiState: AuthUiState,
+    rewardsState: RewardsUiState,
     uidCopied: Boolean,
+    referralCopied: Boolean,
+    giftCodeInput: String,
+    onGiftCodeChange: (String) -> Unit,
+    onRedeemGiftCode: () -> Unit,
+    onCopyReferralLink: () -> Unit,
+    onShareReferralLink: () -> Unit,
+    onRefreshRewards: () -> Unit,
+    onOpenOfficialPro: () -> Unit,
     onCopyUid: () -> Unit,
     onSyncNow: () -> Unit,
     onManageSubscription: () -> Unit,
@@ -612,6 +672,15 @@ private fun SignedInAccountContent(
                     }
                 }
 
+                if (!isFounder && !isPremium) {
+                    Text(
+                        text = stringResource(id = R.string.rewards_upgrade_official_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Start
+                    )
+                }
+
                 LiquidGlassButton(
                     onClick = onRestorePurchases,
                     enabled = !uiState.isRestoringPurchases,
@@ -643,6 +712,356 @@ private fun SignedInAccountContent(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
+                }
+            }
+        }
+
+        // Welcome Trial Reward Status Card
+        if (rewardsState.welcomeBannerMessage != null || rewardsState.welcome.claimed) {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                highlighted = rewardsState.welcome.active,
+                accentTint = NovaRedPrimary,
+                elevation = 8.dp,
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (rewardsState.welcome.active) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(id = R.string.rewards_welcome_title),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = when {
+                                    rewardsState.welcome.active ->
+                                        RewardDurationFormatter.formatRemaining(rewardsState.welcome.remainingMs)
+                                    rewardsState.welcomeBannerMessage != null ->
+                                        rewardsState.welcomeBannerMessage
+                                    else -> stringResource(id = R.string.rewards_welcome_expired)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (rewardsState.welcome.active) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (rewardsState.welcomeBannerMessage != null && rewardsState.welcome.active) {
+                        Text(
+                            text = rewardsState.welcomeBannerMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Invite Friends Card (Unique Referral Code + Link + Native Share)
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            elevation = 8.dp,
+            contentPadding = PaddingValues(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        tint = NovaRedGlow,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(id = R.string.rewards_invite_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(id = R.string.rewards_invite_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (rewardsState.referral.invitedRewardActive) {
+                    Text(
+                        text = "${stringResource(id = R.string.rewards_invite_reward_active)} • ${RewardDurationFormatter.formatRemaining(rewardsState.referral.remainingMs)}",
+                        style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = NovaRedGlow
+                    )
+                }
+
+                val codeText = rewardsState.referral.referralCode ?: "—"
+                val linkText = rewardsState.referral.inviteLink
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(id = R.string.rewards_invite_code_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = codeText,
+                            style = NovaMonoTelemetry.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (!linkText.isNullOrBlank()) {
+                            Text(
+                                text = linkText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (!linkText.isNullOrBlank()) {
+                        LiquidGlassButton(
+                            onClick = onCopyReferralLink,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(
+                                        id = if (referralCopied) R.string.rewards_invite_copied else R.string.rewards_invite_copy
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidGlassButton(
+                        onClick = onShareReferralLink,
+                        enabled = !rewardsState.referral.inviteLink.isNullOrBlank(),
+                        highlighted = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 11.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(id = R.string.rewards_invite_share),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    LiquidGlassButton(
+                        onClick = onRefreshRewards,
+                        enabled = !rewardsState.isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Restore,
+                            contentDescription = stringResource(id = R.string.rewards_refresh),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Redeem a Gift Code Card
+        LiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            elevation = 8.dp,
+            contentPadding = PaddingValues(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CardGiftcard,
+                        contentDescription = null,
+                        tint = NovaRedGlow,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(id = R.string.rewards_redeem_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(id = R.string.rewards_redeem_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (rewardsState.redeem.active && rewardsState.redeem.remainingMs > 0L) {
+                    Text(
+                        text = "${rewardsState.redeem.lastLabel ?: "Gift Code"} • ${RewardDurationFormatter.formatRemaining(rewardsState.redeem.remainingMs)}",
+                        style = NovaMonoTelemetry.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = NovaRedGlow
+                    )
+                }
+
+                OutlinedTextField(
+                    value = giftCodeInput,
+                    onValueChange = onGiftCodeChange,
+                    placeholder = {
+                        Text(
+                            text = stringResource(id = R.string.rewards_redeem_placeholder),
+                            style = NovaMonoTelemetry.copy(fontSize = 13.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !rewardsState.redeem.isSubmitting,
+                    textStyle = NovaMonoTelemetry.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NovaRedGlow,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                        cursorColor = NovaRedGlow
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LiquidGlassButton(
+                    onClick = onRedeemGiftCode,
+                    enabled = giftCodeInput.trim().length >= 6 && !rewardsState.redeem.isSubmitting,
+                    highlighted = giftCodeInput.trim().length >= 6,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (rewardsState.redeem.isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CardGiftcard,
+                                contentDescription = null,
+                                tint = if (giftCodeInput.trim().length >= 6) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                id = if (rewardsState.redeem.isSubmitting) {
+                                    R.string.rewards_redeem_submitting
+                                } else {
+                                    R.string.rewards_redeem_button
+                                }
+                            ),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (giftCodeInput.trim().length >= 6) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                rewardsState.redeem.successMessage?.let { successMsg ->
+                    Text(
+                        text = successMsg,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color(0xFF69F0AE)
+                    )
+                }
+                rewardsState.redeem.errorMessage?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = NovaRedGlow
+                    )
+                }
+            }
+        }
+
+        // Official Website PRO Upgrade Button (for free & temporary trial users)
+        if (!isFounder && (!isPremium || uiState.entitlement.isTemporaryReward)) {
+            LiquidGlassButton(
+                onClick = onOpenOfficialPro,
+                highlighted = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 13.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = stringResource(id = R.string.rewards_upgrade_official_cta),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
                 }
             }
         }

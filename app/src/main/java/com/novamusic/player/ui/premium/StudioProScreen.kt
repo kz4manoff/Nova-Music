@@ -3,6 +3,8 @@ package com.novamusic.player.ui.premium
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -68,7 +70,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.stringResource
+import com.novamusic.player.R
 import com.novamusic.player.auth.EntitlementVerificationStatus
+import com.novamusic.player.auth.NovaRewardsConfig
 import com.novamusic.player.auth.SubscriptionEntitlement
 import com.novamusic.player.auth.SubscriptionTier
 import com.novamusic.player.billing.StudioProPlan
@@ -399,150 +404,108 @@ fun StudioProScreen(
             }
         }
 
-        // Subscription Plans (Live Google Play Billing Pricing — only shown when NOT already PRO/Founder)
+        // Official Website Studio PRO Purchase (NO new Google Play Billing purchase flow)
         if (!isFounder && !isPro) {
             item(key = "pro_plans") {
-                Column(
+                LiquidGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    highlighted = true,
+                    accentTint = NovaRedPrimary,
+                    elevation = 10.dp,
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Text(
-                        text = "Choose Your Plan",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    if (billingState.isLoadingProducts) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = NovaRedGlow
-                            )
-                            Spacer(modifier = Modifier.size(10.dp))
-                            Text(
-                                text = "Loading live prices from Google Play…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    billingState.plans.forEach { plan ->
-                        PlanSelectionCard(
-                            plan = plan,
-                            selected = selectedProductId == plan.productId,
-                            isCurrentPlan = isPro && accessState.productId == plan.productId,
-                            onClick = {
-                                performHaptic()
-                                selectedProductId = plan.productId
-                            }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Upgrade to Studio PRO",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                    }
-
-                    if (!isPro) {
-                        val busy = billingState.isPurchaseInFlight || billingState.isVerifyingPurchase
-                        val canLaunchCheckout = authState.isSignedIn &&
-                            selectedPlan != null &&
-                            selectedPlan.isAvailableInPlayStore &&
-                            !busy
+                        Text(
+                            text = stringResource(id = R.string.rewards_upgrade_official_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         LiquidGlassButton(
                             onClick = {
                                 performHaptic()
-                                if (!authState.isSignedIn) {
-                                    onOpenAccount()
-                                } else if (activity != null && selectedPlan != null) {
-                                    viewModel.launchPurchase(activity, selectedPlan)
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(NovaRewardsConfig.OFFICIAL_PRO_PURCHASE_URL)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
                                 }
                             },
-                            enabled = !busy && (!authState.isSignedIn || (selectedPlan?.isAvailableInPlayStore == true)),
-                            highlighted = canLaunchCheckout || !authState.isSignedIn,
+                            highlighted = true,
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(vertical = 14.dp)
                         ) {
-                            if (busy) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = if (billingState.isVerifyingPurchase) {
-                                            "Verifying with server…"
-                                        } else {
-                                            "Opening Google Play…"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
-                                    )
-                                }
-                            } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Text(
-                                    text = when {
-                                        !authState.isSignedIn -> "Sign in with Google to Upgrade"
-                                        canLaunchCheckout -> "Upgrade with Google Play • ${selectedPlan?.formattedPrice}"
-                                        else -> "Pricing Available Once Play Billing Is Live"
-                                    },
+                                    text = stringResource(id = R.string.rewards_upgrade_official_cta),
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = if (canLaunchCheckout || !authState.isSignedIn) {
-                                        Color.White
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
+                                    color = Color.White
                                 )
                             }
                         }
 
-                        if (!billingState.hasLivePlayProducts && !billingState.isLoadingProducts) {
-                            Text(
-                                text = "Prices are fetched directly from Google Play Console (`${StudioProProductIds.MONTHLY}`, `${StudioProProductIds.ANNUAL}`, `${StudioProProductIds.LIFETIME}`). No placeholder prices are charged.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    LiquidGlassButton(
-                        onClick = {
-                            performHaptic()
-                            viewModel.restorePurchases()
-                        },
-                        enabled = !billingState.isVerifyingPurchase,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        LiquidGlassButton(
+                            onClick = {
+                                performHaptic()
+                                onOpenAccount()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Restore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
                             Text(
-                                text = "Restore Purchases",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                text = "Have a Gift Code or Invite Link? Open Account",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+
+                        LiquidGlassButton(
+                            onClick = {
+                                performHaptic()
+                                viewModel.restorePurchases()
+                            },
+                            enabled = !billingState.isVerifyingPurchase,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Restore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Restore Purchases",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }

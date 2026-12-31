@@ -12,6 +12,7 @@ import com.novamusic.player.audio.OnlineAudioSourceResolver
 import com.novamusic.player.auth.EntitlementRepository
 import com.novamusic.player.auth.NovaAuthManager
 import com.novamusic.player.auth.NovaCloudSyncRepository
+import com.novamusic.player.auth.RewardsRepository
 import com.novamusic.player.billing.PlayBillingManager
 import com.novamusic.player.premium.PremiumFeatureManager
 import com.novamusic.player.data.discover.AndroidDiscoverHttpClient
@@ -65,6 +66,7 @@ class AppContainer(context: Context) {
     val equalizerManager: EqualizerManager = EqualizerManager(preferencesRepository)
     val audioEffectsManager: AudioEffectsManager = AudioEffectsManager(preferencesRepository)
     val entitlementRepository: EntitlementRepository = EntitlementRepository(appContext)
+    val rewardsRepository: RewardsRepository = RewardsRepository(appContext)
     val cloudSyncRepository: NovaCloudSyncRepository = NovaCloudSyncRepository(
         context = appContext,
         database = database,
@@ -76,7 +78,8 @@ class AppContainer(context: Context) {
     val authManager: NovaAuthManager = NovaAuthManager(
         context = appContext,
         entitlementRepository = entitlementRepository,
-        cloudSyncRepository = cloudSyncRepository
+        cloudSyncRepository = cloudSyncRepository,
+        rewardsRepository = rewardsRepository
     )
     val premiumFeatureManager: PremiumFeatureManager = PremiumFeatureManager(
         currentUidProvider = { authManager.currentUid }

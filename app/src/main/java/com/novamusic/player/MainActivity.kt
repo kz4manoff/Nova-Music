@@ -261,6 +261,17 @@ class MainActivity : AppCompatActivity() {
             container.updateManager.onUpdateNotificationOpened(updateNavData.remoteVersionCode)
             PushUpdatePayload.clearConsumedUpdateExtras(intent, EXTRA_OPEN_UPDATES)
         } else {
+            val capturedRef = container.rewardsRepository.captureIncomingReferralUri(intent.data)
+            if (capturedRef != null) {
+                if (container.authManager.currentUid == null) {
+                    deepLinkRouteState = "account"
+                    deepLinkTrigger++
+                } else {
+                    container.authManager.refreshEntitlementOnForeground()
+                }
+                intent.data = null
+                return
+            }
             val rawDeepLink = BroadcastNotificationParser.extractDeepLinkFromIntent(intent)
             if (rawDeepLink != null) {
                 when (val target = BroadcastNotificationParser.resolveDeepLinkTarget(rawDeepLink)) {

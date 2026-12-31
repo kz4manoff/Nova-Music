@@ -85,6 +85,15 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="novamusic" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="nova-website-1tg.pages.dev"
+                    android:pathPrefix="/invite" />
+            </intent-filter>
         </activity>
 
         <!-- FCM Default Notification Channel, Branding Icon & Accent Color -->

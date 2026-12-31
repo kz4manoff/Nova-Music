@@ -220,6 +220,34 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // SERVER-AUTHORITATIVE BILLING, ADMIN, WELCOME, REFERRAL & REWARD SUMMARY STATE.
+    // Owner may read their own documents; zero client writes allowed.
+    match /users/{userId}/private/billingState {
+      allow get: if isEntitlementOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/private/adminState {
+      allow get: if isEntitlementOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/private/welcomeReward {
+      allow get: if isEntitlementOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/private/referral {
+      allow get: if isEntitlementOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/private/rewardSummary {
+      allow get: if isEntitlementOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/private/rewards/items/{rewardId} {
+      allow get: if isOwner(userId) && isValidId(rewardId);
+      allow list: if isOwner(userId) && resource.data.uid == userId;
+      allow create, update, delete: if false;
+    }
+
     // SERVER-ONLY GOOGLE PLAY TOKEN BINDING INDEX (prevents replay across accounts).
     // Zero client reads or writes allowed.
     match /playPurchaseTokens/{tokenHash} {
@@ -236,6 +264,24 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /paypalPayments/{paymentId} {
+      allow read, write: if false;
+    }
+
+    // SERVER-ONLY REFERRAL, GIFT CODE & REWARD AUDIT COLLECTIONS.
+    // Zero client reads or writes allowed (prevents code enumeration, forgery, and PII leaks).
+    match /referralCodes/{code} {
+      allow read, write: if false;
+    }
+    match /referralClaims/{invitedUid} {
+      allow read, write: if false;
+    }
+    match /redeemCodes/{codeHash} {
+      allow read, write: if false;
+    }
+    match /redeemClaims/{claimId} {
+      allow read, write: if false;
+    }
+    match /rewardAuditLogs/{logId} {
       allow read, write: if false;
     }
 

@@ -388,7 +388,9 @@ type FirestoreValue =
   | { integerValue: string }
   | { booleanValue: boolean }
   | { doubleValue: number }
-  | { nullValue: null };
+  | { nullValue: null }
+  | { arrayValue: { values?: FirestoreValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreValue> } };
 
 function toFirestoreValue(val: unknown): FirestoreValue {
   if (val === null || val === undefined) return { nullValue: null };
@@ -396,6 +398,12 @@ function toFirestoreValue(val: unknown): FirestoreValue {
   if (typeof val === "number") {
     if (Number.isInteger(val)) return { integerValue: String(val) };
     return { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+  }
+  if (typeof val === "object") {
+    return { mapValue: { fields: toFirestoreFields(val as Record<string, unknown>) } };
   }
   return { stringValue: String(val) };
 }
@@ -417,10 +425,28 @@ function fromFirestoreValue(val: FirestoreValue | undefined): unknown {
   if ("doubleValue" in val) return Number(val.doubleValue);
   if ("booleanValue" in val) return val.booleanValue;
   if ("nullValue" in val) return null;
+  if ("arrayValue" in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map((item) => fromFirestoreValue(item))
+      : [];
+  }
+  if ("mapValue" in val) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val.mapValue?.fields ?? {})) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
   return undefined;
 }
 
-function fromFirestoreDoc(doc: { fields?: Record<string, FirestoreValue> } | null): Record<string, unknown> | null {
+interface RawFirestoreDocument {
+  name?: string;
+  fields?: Record<string, FirestoreValue>;
+  updateTime?: string;
+}
+
+function fromFirestoreDoc(doc: RawFirestoreDocument | null): Record<string, unknown> | null {
   if (!doc || !doc.fields) return null;
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(doc.fields)) {
@@ -439,10 +465,22 @@ async function fetchWithTimeout(url: string, init: RequestInit, fetchImpl: typeo
   }
 }
 
+export interface DocumentWithMeta {
+  data: Record<string, unknown>;
+  updateTime: string | null;
+}
+
 export interface FirestoreClient {
   getDocument(path: string): Promise<Record<string, unknown> | null>;
+  getDocumentWithMeta?(path: string): Promise<DocumentWithMeta | null>;
   createDocumentIfAbsent(path: string, data: Record<string, unknown>): Promise<boolean>;
   setDocument(path: string, data: Record<string, unknown>): Promise<void>;
+  updateDocumentIfUnchanged?(
+    path: string,
+    data: Record<string, unknown>,
+    expectedUpdateTime: string | null,
+  ): Promise<boolean>;
+  listDocuments?(collectionPath: string, pageSize?: number): Promise<Array<{ id: string; data: Record<string, unknown> }>>;
   deleteDocument(path: string): Promise<void>;
 }
 
@@ -502,8 +540,30 @@ export async function createFirestoreClient(
       if (!res.ok) {
         throw new FirestoreApiError(503, "FIRESTORE_READ_FAILED", `Firestore GET failed (${res.status}).`);
       }
-      const doc = (await res.json().catch(() => null)) as { fields?: Record<string, FirestoreValue> } | null;
+      const doc = (await res.json().catch(() => null)) as RawFirestoreDocument | null;
       return fromFirestoreDoc(doc);
+    },
+
+    async getDocumentWithMeta(path: string): Promise<DocumentWithMeta | null> {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/${encodePath(path)}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+        },
+        fetchImpl,
+      );
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new FirestoreApiError(503, "FIRESTORE_READ_FAILED", `Firestore GET failed (${res.status}).`);
+      }
+      const doc = (await res.json().catch(() => null)) as RawFirestoreDocument | null;
+      const data = fromFirestoreDoc(doc);
+      if (!data) return null;
+      return {
+        data,
+        updateTime: typeof doc?.updateTime === "string" ? doc.updateTime : null,
+      };
     },
 
     async createDocumentIfAbsent(path: string, data: Record<string, unknown>): Promise<boolean> {
@@ -555,6 +615,71 @@ export async function createFirestoreClient(
       }
     },
 
+    async updateDocumentIfUnchanged(
+      path: string,
+      data: Record<string, unknown>,
+      expectedUpdateTime: string | null,
+    ): Promise<boolean> {
+      const query = expectedUpdateTime
+        ? `?currentDocument.updateTime=${encodeURIComponent(expectedUpdateTime)}`
+        : "";
+      const res = await fetchWithTimeout(
+        `${baseUrl}/${encodePath(path)}${query}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ fields: toFirestoreFields(data) }),
+        },
+        fetchImpl,
+      );
+      if (res.status === 409 || res.status === 412) return false;
+      if (res.status === 400) {
+        const errBody = await res.text().catch(() => "");
+        if (errBody.includes("FAILED_PRECONDITION") || errBody.includes("updateTime") || errBody.includes("ABORTED")) {
+          return false;
+        }
+        throw new FirestoreApiError(503, "FIRESTORE_WRITE_FAILED", `Firestore conditional write failed (400).`);
+      }
+      if (!res.ok) {
+        throw new FirestoreApiError(503, "FIRESTORE_WRITE_FAILED", `Firestore conditional write failed (${res.status}).`);
+      }
+      return true;
+    },
+
+    async listDocuments(
+      collectionPath: string,
+      pageSize = 50,
+    ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+      const bounded = Math.max(1, Math.min(200, Math.trunc(pageSize)));
+      const res = await fetchWithTimeout(
+        `${baseUrl}/${encodePath(collectionPath)}?pageSize=${bounded}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+        },
+        fetchImpl,
+      );
+      if (res.status === 404) return [];
+      if (!res.ok) {
+        throw new FirestoreApiError(503, "FIRESTORE_LIST_FAILED", `Firestore list failed (${res.status}).`);
+      }
+      const json = (await res.json().catch(() => null)) as { documents?: RawFirestoreDocument[] } | null;
+      const docs = Array.isArray(json?.documents) ? json.documents : [];
+      const out: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const doc of docs) {
+        const data = fromFirestoreDoc(doc);
+        if (!data) continue;
+        const segments = typeof doc.name === "string" ? doc.name.split("/") : [];
+        const id = segments[segments.length - 1] ?? "";
+        if (id) out.push({ id, data });
+      }
+      return out;
+    },
+
     async deleteDocument(path: string): Promise<void> {
       const res = await fetchWithTimeout(
         `${baseUrl}/${encodePath(path)}`,
@@ -579,6 +704,58 @@ export function userDocPath(uid: string): string {
 
 export function entitlementPath(uid: string): string {
   return `users/${uid}/private/entitlement`;
+}
+
+export function billingStatePath(uid: string): string {
+  return `users/${uid}/private/billingState`;
+}
+
+export function adminStatePath(uid: string): string {
+  return `users/${uid}/private/adminState`;
+}
+
+export function welcomeRewardPath(uid: string): string {
+  return `users/${uid}/private/welcomeReward`;
+}
+
+export function referralProfilePath(uid: string): string {
+  return `users/${uid}/private/referral`;
+}
+
+export function rewardSummaryPath(uid: string): string {
+  return `users/${uid}/private/rewardSummary`;
+}
+
+export function rewardItemsCollectionPath(uid: string): string {
+  return `users/${uid}/private/rewards/items`;
+}
+
+export function rewardItemPath(uid: string, rewardId: string): string {
+  return `users/${uid}/private/rewards/items/${sanitizeDocId(rewardId)}`;
+}
+
+export function referralCodePath(code: string): string {
+  return `referralCodes/${sanitizeDocId(code.toUpperCase())}`;
+}
+
+export function referralClaimPath(invitedUid: string): string {
+  return `referralClaims/${sanitizeDocId(invitedUid)}`;
+}
+
+export function redeemCodesCollectionPath(): string {
+  return "redeemCodes";
+}
+
+export function redeemCodePath(codeHash: string): string {
+  return `redeemCodes/${sanitizeDocId(codeHash)}`;
+}
+
+export function redeemClaimPath(codeHash: string, uid: string): string {
+  return `redeemClaims/${sanitizeDocId(`${codeHash.slice(0, 32)}_${uid}`)}`;
+}
+
+export function rewardAuditPath(logId: string): string {
+  return `rewardAuditLogs/${sanitizeDocId(logId)}`;
 }
 
 export function transactionPath(uid: string, transactionId: string): string {
@@ -623,14 +800,23 @@ export function parseStoredEntitlement(raw: Record<string, unknown> | null): Ent
       ? "play_billing_server"
       : candidateSource === "founder" || candidateSource === "founder_grant"
         ? "founder_grant"
-        : candidateSource || "none";
+        : candidateSource === "welcome" || candidateSource === "welcome_reward" || candidateSource === "welcome_trial"
+          ? "welcome_reward"
+          : candidateSource === "referral" || candidateSource === "referral_reward" || candidateSource === "invite"
+            ? "referral_reward"
+            : candidateSource === "redeem" || candidateSource === "gift" || candidateSource === "gift_code"
+              ? "gift_code"
+              : candidateSource || "none";
 
   const rawAccessType = typeof raw.accessType === "string" ? raw.accessType : undefined;
   const accessType = rawAccessType === "lifetime" || rawAccessType === "temporary" || rawAccessType === "subscription"
     ? rawAccessType
     : rawPermanent || rawPlan === "permanent" || rawPlan === "lifetime"
       ? "lifetime"
-      : rawPlan === "temporary"
+      : rawPlan === "temporary" ||
+          rawSource === "welcome_reward" ||
+          rawSource === "referral_reward" ||
+          rawSource === "gift_code"
         ? "temporary"
         : undefined;
 
@@ -659,6 +845,8 @@ export function parseStoredEntitlement(raw: Record<string, unknown> | null): Ent
   const paypalSubscriptionId = typeof raw.paypalSubscriptionId === "string" && raw.paypalSubscriptionId.trim()
     ? raw.paypalSubscriptionId.trim()
     : null;
+  const optionalPositive = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 
   return {
     uid: raw.uid,
@@ -680,6 +868,11 @@ export function parseStoredEntitlement(raw: Record<string, unknown> | null): Ent
     provider: rawProvider,
     subscriptionStatus: (rawSubscriptionStatus ?? rawStatus) as EntitlementDocument["status"],
     paypalSubscriptionId,
+    billingActive: typeof raw.billingActive === "boolean" ? raw.billingActive : undefined,
+    welcomeExpiresAtEpochMs: optionalPositive(raw.welcomeExpiresAtEpochMs),
+    referralExpiresAtEpochMs: optionalPositive(raw.referralExpiresAtEpochMs),
+    redeemExpiresAtEpochMs: optionalPositive(raw.redeemExpiresAtEpochMs),
+    activeSourcesCsv: typeof raw.activeSourcesCsv === "string" ? raw.activeSourcesCsv : undefined,
     lastEventTimeMs: typeof raw.lastEventTimeMs === "number" ? raw.lastEventTimeMs : undefined,
     lastEventId: typeof raw.lastEventId === "string" ? raw.lastEventId : undefined,
   };

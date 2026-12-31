@@ -9,9 +9,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novamusic.player.auth.AuthUiState
 import com.novamusic.player.auth.NovaAuthManager
+import com.novamusic.player.auth.NovaRewardsConfig
 import com.novamusic.player.auth.ProfileArtistSummary
 import com.novamusic.player.auth.ProfileListeningStats
 import com.novamusic.player.auth.ProfilePlaylistSummary
+import com.novamusic.player.auth.RewardsUiState
 import com.novamusic.player.data.repository.MusicRepository
 import com.novamusic.player.wrapped.WrappedPeriod
 import com.novamusic.player.wrapped.WrappedRepository
@@ -28,6 +30,7 @@ class AccountViewModel(
 ) : ViewModel() {
 
     val uiState: StateFlow<AuthUiState> = authManager.uiState
+    val rewardsState: StateFlow<RewardsUiState> = authManager.rewardsState
 
     val profileStats: StateFlow<ProfileListeningStats> = combine(
         wrappedRepository.observeWrappedSummary(WrappedPeriod.ALL_TIME),
@@ -150,20 +153,52 @@ class AccountViewModel(
 
     fun clearMessages() {
         authManager.clearMessages()
+        authManager.clearRewardMessages()
+    }
+
+    fun refreshRewards() {
+        viewModelScope.launch {
+            authManager.refreshRewards()
+        }
+    }
+
+    fun redeemGiftCode(rawCode: String) {
+        viewModelScope.launch {
+            authManager.redeemGiftCode(rawCode)
+        }
+    }
+
+    fun shareReferralLink(context: Context): Boolean {
+        val link = rewardsState.value.referral.inviteLink ?: return false
+        val code = rewardsState.value.referral.referralCode.orEmpty()
+        val shareText = if (code.isNotBlank()) {
+            "Join me on NOVA MUSIC and get 24 hours of Studio PRO free! Use code $code or open: $link"
+        } else {
+            "Join me on NOVA MUSIC and get 24 hours of Studio PRO free! $link"
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "NOVA MUSIC Invitation")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Invite Friends")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(chooser) }.isSuccess
+    }
+
+    fun openOfficialProPurchasePage(context: Context): Boolean {
+        val url = rewardsState.value.officialProUrl.takeIf {
+            it.startsWith("https://", ignoreCase = true)
+        } ?: NovaRewardsConfig.OFFICIAL_PRO_PURCHASE_URL
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(browserIntent) }.isSuccess
     }
 
     fun openManageSubscriptions(context: Context): Boolean {
         val entitlement = uiState.value.entitlement
         if (entitlement.isPayPalPro) {
-            runCatching {
-                context.startActivity(
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://nova-website-1tg.pages.dev")
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
-            return true
+            return openOfficialProPurchasePage(context)
         }
         if (!entitlement.isPlayBillingPro || entitlement.isPermanentPro) {
             return false

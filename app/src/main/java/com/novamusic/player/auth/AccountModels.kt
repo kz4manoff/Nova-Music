@@ -74,6 +74,10 @@ data class SubscriptionEntitlement(
     val provider: String? = null,
     val subscriptionStatus: String? = null,
     val paypalSubscriptionId: String? = null,
+    val welcomeExpiresAtEpochMs: Long? = null,
+    val referralExpiresAtEpochMs: Long? = null,
+    val redeemExpiresAtEpochMs: Long? = null,
+    val activeSourcesCsv: String? = null,
     val sourceTimestampEpochMs: Long = verifiedAtEpochMs
 ) {
     val isFounderPro: Boolean
@@ -113,6 +117,18 @@ data class SubscriptionEntitlement(
             source.lowercase() == SOURCE_PLAY_BILLING_SERVER &&
             status.lowercase() in EntitlementVerifier.ACTIVE_STATUSES
 
+    val isTemporaryReward: Boolean
+        get() = when (source.lowercase()) {
+            SOURCE_WELCOME_REWARD, SOURCE_REFERRAL_REWARD, SOURCE_GIFT_CODE -> true
+            else -> false
+        }
+
+    fun remainingDurationMs(nowEpochMs: Long): Long? {
+        if (isPermanentPro) return null
+        val exp = expiresAtEpochMs?.takeIf { it > 0L } ?: return null
+        return (exp - nowEpochMs).coerceAtLeast(0L)
+    }
+
     val sourceDisplayLabel: String
         get() = when {
             isFounderPro -> "Founder PRO (Permanent)"
@@ -121,6 +137,12 @@ data class SubscriptionEntitlement(
             isAdminGranted && tier == SubscriptionTier.PRO -> "Admin Grant (Temporary)"
             tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_MANUAL ->
                 "Manual Grant (Temporary)"
+            tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_WELCOME_REWARD ->
+                "Welcome Reward (7 Days)"
+            tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_REFERRAL_REWARD ->
+                "Referral Reward (24 Hours)"
+            tier == SubscriptionTier.PRO && isServerVerified && source.lowercase() == SOURCE_GIFT_CODE ->
+                "Gift Code"
             isPayPalPro -> "PayPal Subscription"
             isPlayBillingPro -> if (accessType?.lowercase() == ACCESS_TYPE_LIFETIME) {
                 "Google Play (Lifetime)"
@@ -171,6 +193,9 @@ data class SubscriptionEntitlement(
         const val SOURCE_ADMIN = "admin"
         const val SOURCE_ADMIN_GRANT = "admin_grant"
         const val SOURCE_MANUAL = "manual"
+        const val SOURCE_WELCOME_REWARD = "welcome_reward"
+        const val SOURCE_REFERRAL_REWARD = "referral_reward"
+        const val SOURCE_GIFT_CODE = "gift_code"
 
         val FREE = SubscriptionEntitlement()
     }
@@ -202,7 +227,10 @@ object EntitlementVerifier {
         SubscriptionEntitlement.SOURCE_FOUNDER_GRANT,
         SubscriptionEntitlement.SOURCE_ADMIN,
         SubscriptionEntitlement.SOURCE_ADMIN_GRANT,
-        SubscriptionEntitlement.SOURCE_MANUAL
+        SubscriptionEntitlement.SOURCE_MANUAL,
+        SubscriptionEntitlement.SOURCE_WELCOME_REWARD,
+        SubscriptionEntitlement.SOURCE_REFERRAL_REWARD,
+        SubscriptionEntitlement.SOURCE_GIFT_CODE
     )
 
     private fun normalizeSourceOrProvider(rawSource: String?, rawProvider: String?): String {
@@ -215,6 +243,12 @@ object EntitlementVerifier {
                 SubscriptionEntitlement.SOURCE_PLAY_BILLING_SERVER
             "stripe", SubscriptionEntitlement.SOURCE_STRIPE_SERVER -> SubscriptionEntitlement.SOURCE_STRIPE_SERVER
             "founder", SubscriptionEntitlement.SOURCE_FOUNDER_GRANT -> SubscriptionEntitlement.SOURCE_FOUNDER_GRANT
+            "welcome", "welcome_trial", SubscriptionEntitlement.SOURCE_WELCOME_REWARD ->
+                SubscriptionEntitlement.SOURCE_WELCOME_REWARD
+            "referral", "invite", SubscriptionEntitlement.SOURCE_REFERRAL_REWARD ->
+                SubscriptionEntitlement.SOURCE_REFERRAL_REWARD
+            "redeem", "gift", SubscriptionEntitlement.SOURCE_GIFT_CODE ->
+                SubscriptionEntitlement.SOURCE_GIFT_CODE
             SubscriptionEntitlement.SOURCE_ADMIN -> SubscriptionEntitlement.SOURCE_ADMIN
             SubscriptionEntitlement.SOURCE_ADMIN_GRANT -> SubscriptionEntitlement.SOURCE_ADMIN_GRANT
             SubscriptionEntitlement.SOURCE_MANUAL -> SubscriptionEntitlement.SOURCE_MANUAL
@@ -277,6 +311,15 @@ object EntitlementVerifier {
                 source == SubscriptionEntitlement.SOURCE_ADMIN_GRANT)
         ) {
             return true
+        }
+
+        // Welcome, Referral, and Gift Code rewards MUST have a positive, unexpired expiration timestamp (fail closed).
+        if (source == SubscriptionEntitlement.SOURCE_WELCOME_REWARD ||
+            source == SubscriptionEntitlement.SOURCE_REFERRAL_REWARD ||
+            source == SubscriptionEntitlement.SOURCE_GIFT_CODE
+        ) {
+            if (expiresAt == null || expiresAt <= 0L) return false
+            return nowEpochMs <= expiresAt
         }
 
         // Temporary grants MUST have a positive, unexpired expiration timestamp (fail closed).
@@ -392,6 +435,10 @@ object EntitlementVerifier {
         val transactionId = (fields["transactionId"] as? String)?.trim()?.takeIf { it.isNotBlank() }
             ?: paypalSubscriptionId
         val isAutoRenewing = fields["isAutoRenewing"] as? Boolean == true
+        val welcomeExpiresAtMs = (fields["welcomeExpiresAtEpochMs"] as? Number)?.toLong()?.takeIf { it > 0L }
+        val referralExpiresAtMs = (fields["referralExpiresAtEpochMs"] as? Number)?.toLong()?.takeIf { it > 0L }
+        val redeemExpiresAtMs = (fields["redeemExpiresAtEpochMs"] as? Number)?.toLong()?.takeIf { it > 0L }
+        val activeSourcesCsv = (fields["activeSourcesCsv"] as? String)?.trim()?.takeIf { it.isNotBlank() }
 
         val candidate = SubscriptionEntitlement(
             uid = docUid,
@@ -413,6 +460,10 @@ object EntitlementVerifier {
             provider = rawProvider,
             subscriptionStatus = rawSubscriptionStatus,
             paypalSubscriptionId = paypalSubscriptionId,
+            welcomeExpiresAtEpochMs = welcomeExpiresAtMs,
+            referralExpiresAtEpochMs = referralExpiresAtMs,
+            redeemExpiresAtEpochMs = redeemExpiresAtMs,
+            activeSourcesCsv = activeSourcesCsv,
             sourceTimestampEpochMs = sourceTimestampMs
         )
         return if (verifyForUser(expectedUid, candidate, nowEpochMs)) {
@@ -835,4 +886,91 @@ data class ProfileListeningStats(
     val playlistCount: Int = 0,
     val topArtists: List<ProfileArtistSummary> = emptyList(),
     val playlists: List<ProfilePlaylistSummary> = emptyList()
+)
+
+/**
+ * Canonical endpoints for the NOVA MUSIC official website purchase flow & rewards backend.
+ */
+object NovaRewardsConfig {
+    const val OFFICIAL_WEBSITE_URL = "https://nova-website-1tg.pages.dev"
+    const val OFFICIAL_PRO_PURCHASE_URL = "https://nova-website-1tg.pages.dev/pro"
+    const val WELCOME_DURATION_MS = 7L * 24L * 60L * 60L * 1000L
+    const val REFERRAL_DURATION_MS = 24L * 60L * 60L * 1000L
+}
+
+object RewardDurationFormatter {
+    fun formatRemaining(remainingMs: Long): String {
+        if (remainingMs <= 0L) return "Expired"
+        val totalMinutes = (remainingMs + 59_999L) / 60_000L
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            days > 0L && hours > 0L -> "${days}d ${hours}h left"
+            days > 0L -> "${days}d left"
+            hours > 0L && minutes > 0L -> "${hours}h ${minutes}m left"
+            hours > 0L -> "${hours}h left"
+            else -> "${minutes.coerceAtLeast(1L)}m left"
+        }
+    }
+
+    fun formatDurationLabel(durationMs: Long): String {
+        val totalHours = ((durationMs + 1_799_999L) / 3_600_000L).coerceAtLeast(1L)
+        return when {
+            totalHours >= 24L && totalHours % 24L == 0L -> {
+                val days = totalHours / 24L
+                if (days == 1L) "1 day" else "$days days"
+            }
+            totalHours == 1L -> "1 hour"
+            else -> "$totalHours hours"
+        }
+    }
+}
+
+data class WelcomeRewardUiState(
+    val claimed: Boolean = false,
+    val active: Boolean = false,
+    val status: String = "eligible",
+    val startedAtEpochMs: Long? = null,
+    val expiresAtEpochMs: Long? = null,
+    val remainingMs: Long = 0L,
+    val durationMs: Long = NovaRewardsConfig.WELCOME_DURATION_MS
+)
+
+data class ReferralUiState(
+    val referralCode: String? = null,
+    val inviteLink: String? = null,
+    val appInviteLink: String? = null,
+    val invitedRewardClaimed: Boolean = false,
+    val invitedRewardActive: Boolean = false,
+    val expiresAtEpochMs: Long? = null,
+    val remainingMs: Long = 0L,
+    val pendingIncomingCode: String? = null
+)
+
+data class RedeemUiState(
+    val isSubmitting: Boolean = false,
+    val active: Boolean = false,
+    val expiresAtEpochMs: Long? = null,
+    val remainingMs: Long = 0L,
+    val lastLabel: String? = null,
+    val lastDurationMs: Long? = null,
+    val totalRedeemedCount: Int = 0,
+    val successMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+data class RewardsUiState(
+    val isLoading: Boolean = false,
+    val welcome: WelcomeRewardUiState = WelcomeRewardUiState(),
+    val referral: ReferralUiState = ReferralUiState(),
+    val redeem: RedeemUiState = RedeemUiState(),
+    val welcomeBannerMessage: String? = null,
+    val referralBannerMessage: String? = null,
+    val errorMessage: String? = null,
+    val activeSources: List<String> = emptyList(),
+    val billingActive: Boolean = false,
+    val billingSource: String? = null,
+    val serverTimeEpochMs: Long = 0L,
+    val officialProUrl: String = NovaRewardsConfig.OFFICIAL_PRO_PURCHASE_URL
 )

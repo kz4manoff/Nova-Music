@@ -15,6 +15,7 @@ import {
   Shuffle,
   SkipBack,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -29,8 +30,10 @@ import {
   LiquidGlassIconButton,
 } from './components/LiquidGlass';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
+import { ProRewardsView } from './components/ProRewardsView';
 import { RecitersView, SearchView } from './components/RecitersAndSearchViews';
 import { SettingsView } from './components/SettingsView';
+import { captureReferralCodeFromUrl } from './services/rewardsApi';
 import {
   ACCENT_OPTIONS,
   AccentOption,
@@ -54,6 +57,15 @@ export default function App() {
   const [artworkStyle, setArtworkStyle] = useState<ArtworkStyle>('ROUNDED_CARD');
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [showNowPlaying, setShowNowPlaying] = useState(false);
+  const [showProPage, setShowProPage] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    return p === '/pro' || p.startsWith('/pro/') || p === '/invite' || p.startsWith('/invite/');
+  });
+
+  useEffect(() => {
+    captureReferralCodeFromUrl();
+  }, []);
 
   // Music Library & Playlists State
   const [tracks, setTracks] = useState<Track[]>(INITIAL_TRACKS);
@@ -415,19 +427,38 @@ export default function App() {
         <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-900/10 bg-white/75 px-4 py-2.5 backdrop-blur-2xl dark:border-white/[0.15] dark:bg-white/[0.04]">
           <button
             type="button"
-            onClick={() => setActiveTab('home')}
+            onClick={() => {
+              setShowProPage(false);
+              setActiveTab('home');
+              if (window.location.pathname !== '/') window.history.pushState({}, '', '/');
+            }}
             className="whitespace-nowrap shrink-0 text-left text-base font-bold tracking-tight text-slate-900 dark:text-white"
           >
             NOVA <span style={{ color: accent.hex }}>MUSIC</span>
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowProPage(true);
+                window.history.pushState({}, '', '/pro');
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-slate-900 transition-colors hover:bg-white/20 dark:text-white"
+            >
+              <Sparkles className="h-3.5 w-3.5" style={{ color: accent.hex }} />
+              <span>PRO</span>
+            </button>
+
             <LiquidGlassIconButton
               label="Equalizer DSP"
               active={activeTab === 'equalizer'}
               accentHex={accent.hex}
               sizeClass="h-10 w-10"
-              onClick={() => setActiveTab('equalizer')}
+              onClick={() => {
+                setShowProPage(false);
+                setActiveTab('equalizer');
+              }}
             >
               <SlidersHorizontal className="h-4 w-4" />
             </LiquidGlassIconButton>
@@ -446,7 +477,17 @@ export default function App() {
 
       {/* Main Scrollable Viewport */}
       <main className="mx-auto max-w-6xl px-4 pt-4 pb-44 sm:px-6 sm:pb-48">
-        {activeTab === 'home' && (
+        {showProPage && (
+          <ProRewardsView
+            accentHex={accent.hex}
+            accent={accent}
+            onBack={() => {
+              setShowProPage(false);
+              window.history.pushState({}, '', '/');
+            }}
+          />
+        )}
+        {!showProPage && activeTab === 'home' && (
           <div className="space-y-6">
             {/* Search Launcher */}
             <LiquidGlassCard
@@ -637,7 +678,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'reciters' && (
+        {!showProPage && activeTab === 'reciters' && (
           <RecitersView
             tracks={tracks}
             currentTrackId={currentTrack.id}
@@ -651,7 +692,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'search' && (
+        {!showProPage && activeTab === 'search' && (
           <SearchView
             tracks={tracks}
             currentTrackId={currentTrack.id}
@@ -666,7 +707,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'library' && (
+        {!showProPage && activeTab === 'library' && (
           <div className="space-y-4">
             <button
               type="button"
@@ -692,7 +733,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'playlists' && (
+        {!showProPage && activeTab === 'playlists' && (
           <div className="space-y-5">
             {selectedPlaylistId ? (
               (() => {
@@ -852,7 +893,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'equalizer' && (
+        {!showProPage && activeTab === 'equalizer' && (
           <div className="space-y-4">
             <button
               type="button"
@@ -906,7 +947,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'settings' && (
+        {!showProPage && activeTab === 'settings' && (
           <SettingsView
             theme={theme}
             accent={accent}
@@ -932,8 +973,10 @@ export default function App() {
         accent={accent}
         theme={theme}
         onSelectTab={(tab) => {
+          setShowProPage(false);
           setActiveTab(tab);
           if (tab !== 'playlists') setSelectedPlaylistId(null);
+          if (window.location.pathname !== '/') window.history.pushState({}, '', '/');
         }}
         onOpenNowPlaying={() => setShowNowPlaying(true)}
         onTogglePlay={handleTogglePlayPause}

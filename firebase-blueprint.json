@@ -77,11 +77,11 @@
         },
         "source": {
           "type": "string",
-          "enum": ["none", "play_billing_server", "paypal_server", "founder_grant", "stripe_server", "admin", "admin_grant", "manual"]
+          "enum": ["none", "play_billing_server", "paypal_server", "founder_grant", "stripe_server", "admin", "admin_grant", "manual", "welcome_reward", "referral_reward", "gift_code"]
         },
         "provider": {
           "type": "string",
-          "enum": ["manual", "admin", "paypal", "play_billing", "stripe", "founder"]
+          "enum": ["manual", "admin", "paypal", "play_billing", "stripe", "founder", "welcome_reward", "referral_reward", "gift_code"]
         },
         "isPro": {
           "type": "boolean"
@@ -107,6 +107,22 @@
         },
         "serverVerified": {
           "type": "boolean"
+        },
+        "billingActive": {
+          "type": "boolean"
+        },
+        "welcomeExpiresAtEpochMs": {
+          "type": "integer"
+        },
+        "referralExpiresAtEpochMs": {
+          "type": "integer"
+        },
+        "redeemExpiresAtEpochMs": {
+          "type": "integer"
+        },
+        "activeSourcesCsv": {
+          "type": "string",
+          "maxLength": 240
         }
       },
       "required": ["uid"]
@@ -367,6 +383,70 @@
         }
       },
       "required": ["uid", "recentSongIds", "totalTrackedCount", "updatedAtEpochMs"]
+    },
+    "WelcomeRewardDoc": {
+      "title": "WelcomeRewardDoc",
+      "description": "Server-written atomic record for the one-time 7-day new-account Welcome Studio PRO reward.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "source": { "type": "string", "enum": ["welcome_reward"] },
+        "status": { "type": "string", "enum": ["active", "expired"] },
+        "durationMs": { "type": "integer" },
+        "startedAtEpochMs": { "type": "integer" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "recordedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "source", "status", "durationMs", "startedAtEpochMs", "expiresAtEpochMs"]
+    },
+    "ReferralProfileDoc": {
+      "title": "ReferralProfileDoc",
+      "description": "User's unique referral code and personal invitation links (server-written, owner read-only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "referralCode": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "inviteLink": { "type": "string", "maxLength": 256 },
+        "appInviteLink": { "type": "string", "maxLength": 256 },
+        "createdAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "referralCode", "inviteLink", "createdAtEpochMs"]
+    },
+    "RewardSummaryDoc": {
+      "title": "RewardSummaryDoc",
+      "description": "Server-maintained summary of welcome, referral, and gift-code reward expirations for unified entitlement calculation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "welcomeStartedAtEpochMs": { "type": "integer" },
+        "welcomeExpiresAtEpochMs": { "type": "integer" },
+        "referralStartedAtEpochMs": { "type": "integer" },
+        "referralExpiresAtEpochMs": { "type": "integer" },
+        "redeemStartedAtEpochMs": { "type": "integer" },
+        "redeemExpiresAtEpochMs": { "type": "integer" },
+        "redeemLastLabel": { "type": "string", "maxLength": 80 },
+        "redeemLastDurationMs": { "type": "integer" },
+        "redeemCount": { "type": "integer" },
+        "updatedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "updatedAtEpochMs"]
+    },
+    "RewardItemRecord": {
+      "title": "RewardItemRecord",
+      "description": "Read-only reward grant ledger entry stored under users/{uid}/private/rewards/items/{rewardId}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "rewardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "source": { "type": "string", "enum": ["welcome_reward", "referral_reward", "gift_code"] },
+        "label": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "expired"] },
+        "durationMs": { "type": "integer" },
+        "startedAtEpochMs": { "type": "integer" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "recordedAtEpochMs": { "type": "integer" }
+      },
+      "required": ["uid", "rewardId", "source", "status", "durationMs", "startedAtEpochMs", "expiresAtEpochMs"]
     }
   },
   "firestore": {
@@ -380,7 +460,31 @@
     },
     "/users/{userId}/private/entitlement": {
       "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
-      "description": "Authoritative server-verified Studio PRO / FOUNDER PRO entitlement document (owner read-only; server write-only)."
+      "description": "Authoritative server-verified Studio PRO / FOUNDER PRO unified entitlement document (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/billingState": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Server-written PayPal/Play billing state shadow document kept isolated from temporary rewards."
+    },
+    "/users/{userId}/private/adminState": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Server-written admin grant/revocation state shadow document."
+    },
+    "/users/{userId}/private/welcomeReward": {
+      "schema": { "$ref": "#/entities/WelcomeRewardDoc" },
+      "description": "Atomic single-claim 7-day welcome reward record (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/referral": {
+      "schema": { "$ref": "#/entities/ReferralProfileDoc" },
+      "description": "User's unique referral code and invitation links (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/rewardSummary": {
+      "schema": { "$ref": "#/entities/RewardSummaryDoc" },
+      "description": "Aggregated temporary reward windows used in unified entitlement computation (owner read-only; server write-only)."
+    },
+    "/users/{userId}/private/rewards/items/{rewardId}": {
+      "schema": { "$ref": "#/entities/RewardItemRecord" },
+      "description": "Read-only ledger of granted welcome, referral, and gift-code rewards."
     },
     "/users/{userId}/private/transactions/items/{transactionId}": {
       "schema": { "$ref": "#/entities/PurchaseTransactionRecord" },

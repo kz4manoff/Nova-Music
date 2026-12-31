@@ -1,9 +1,6 @@
 import {
   type FirestoreClient,
-  entitlementPath,
   isValidFirestoreId,
-  parseStoredEntitlement,
-  userDocPath,
 } from "../paypal/firestore";
 import type {
   EntitlementDocument,
@@ -12,6 +9,7 @@ import type {
   PayPalWebhookEnv,
   SubscriptionTier,
 } from "../paypal/types";
+import { recomputeAndPersistUnifiedEntitlement } from "../rewards/engine";
 
 const ACTIVE_STATUSES = new Set<string>(["active", "trialing", "grace", "canceled"]);
 
@@ -56,6 +54,15 @@ export function isEntitlementActive(
     (doc.accessType === "lifetime" || doc.permanent)
   ) {
     return true;
+  }
+
+  // Reward grants (welcome 7d, referral 24h, gift code) MUST have a valid future expiration timestamp.
+  if (
+    source === "welcome_reward" ||
+    source === "referral_reward" ||
+    source === "gift_code"
+  ) {
+    return typeof doc.expiresAtEpochMs === "number" && doc.expiresAtEpochMs > nowEpochMs;
   }
 
   // Temporary grant MUST have a valid future expiration timestamp.
@@ -210,7 +217,16 @@ export async function verifyFirebaseUserIdToken(params: {
   authHeader: string | null;
   env: PayPalWebhookEnv;
   fetchImpl?: typeof fetch;
-}): Promise<{ ok: true; uid: string } | { ok: false; status: number; error: string }> {
+}): Promise<
+  | {
+      ok: true;
+      uid: string;
+      createdAtEpochMs: number | null;
+      email: string | null;
+      emailVerified: boolean;
+    }
+  | { ok: false; status: number; error: string }
+> {
   const { authHeader, env } = params;
   const fetchImpl = params.fetchImpl ?? fetch;
 
@@ -239,13 +255,29 @@ export async function verifyFirebaseUserIdToken(params: {
       return { ok: false, status: 401, error: "INVALID_ID_TOKEN" };
     }
     const json = (await res.json().catch(() => null)) as {
-      users?: Array<{ localId?: string; disabled?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        disabled?: boolean;
+        createdAt?: string | number;
+        email?: string;
+        emailVerified?: boolean;
+      }>;
     } | null;
     const user = json?.users?.[0];
     if (!user || !user.localId || user.disabled || !isValidFirestoreId(user.localId)) {
       return { ok: false, status: 401, error: "INVALID_USER_ACCOUNT" };
     }
-    return { ok: true, uid: user.localId };
+    const parsedCreatedAt = user.createdAt !== undefined ? Number(user.createdAt) : NaN;
+    const createdAtEpochMs = Number.isFinite(parsedCreatedAt) && parsedCreatedAt > 0
+      ? Math.trunc(parsedCreatedAt)
+      : null;
+    return {
+      ok: true,
+      uid: user.localId,
+      createdAtEpochMs,
+      email: typeof user.email === "string" ? user.email.trim() : null,
+      emailVerified: user.emailVerified === true,
+    };
   } catch {
     return { ok: false, status: 503, error: "AUTH_VERIFICATION_UNAVAILABLE" };
   }
@@ -290,23 +322,15 @@ export async function readVerifiedEntitlementForUser(params: {
     };
   }
 
-  // Read both canonical entitlement doc and root user doc (throws on real Firestore/network failure
+  // Unified read across private entitlement, root user doc, billingState, adminState,
+  // welcomeReward, referral claim, and rewardSummary (throws on real Firestore/network failure
   // so caller returns 503 instead of misreporting a FREE tier).
-  const [rawPrivate, rawUser] = await Promise.all([
-    db.getDocument(entitlementPath(uid)),
-    db.getDocument(userDocPath(uid)),
-  ]);
-
-  const parsedPrivate = parseStoredEntitlement(rawPrivate);
-  const parsedUser = parseStoredEntitlement(rawUser);
-
-  // If a manual permanent doc on `/users/{uid}` didn't have `uid` field explicitly written,
-  // bind it safely only when reading that exact owner path with valid manual fields.
-  const boundUser =
-    !parsedUser && rawUser && typeof rawUser.isPro === "boolean"
-      ? parseStoredEntitlement({ ...rawUser, uid })
-      : parsedUser;
-
-  const effective = resolveEffectiveEntitlementDoc(uid, parsedPrivate, boundUser, nowEpochMs);
-  return { ok: true, entitlement: effective };
+  const { entitlement } = await recomputeAndPersistUnifiedEntitlement({
+    uid,
+    env,
+    db,
+    nowEpochMs,
+    persist: false,
+  });
+  return { ok: true, entitlement };
 }

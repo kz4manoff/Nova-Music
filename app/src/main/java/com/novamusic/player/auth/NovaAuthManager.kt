@@ -45,13 +45,17 @@ import java.io.File
 class NovaAuthManager(
     context: Context,
     private val entitlementRepository: EntitlementRepository,
-    private val cloudSyncRepository: NovaCloudSyncRepository
+    private val cloudSyncRepository: NovaCloudSyncRepository,
+    private val rewardsRepository: RewardsRepository? = null
 ) {
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    val rewardsState: StateFlow<RewardsUiState> =
+        rewardsRepository?.rewardsState ?: MutableStateFlow(RewardsUiState()).asStateFlow()
 
     private val firebaseAuth: FirebaseAuth? = runCatching {
         if (FirebaseApp.getApps(appContext).isEmpty()) null else FirebaseAuth.getInstance()
@@ -76,6 +80,7 @@ class NovaAuthManager(
         if (user == null) {
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
+            rewardsRepository?.resetState()
             _uiState.value = _uiState.value.copy(
                 isInitialized = true,
                 isLoading = false,
@@ -95,6 +100,7 @@ class NovaAuthManager(
             // Immediately drop any previous account's entitlement and sync state before verifying new UID.
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
+            rewardsRepository?.resetState()
         }
         _uiState.value = _uiState.value.copy(
             isInitialized = true,
@@ -118,6 +124,17 @@ class NovaAuthManager(
             )
             if (firebaseAuth?.currentUser?.uid == profile.uid) {
                 _uiState.value = _uiState.value.copy(entitlement = result.entitlement)
+            }
+            val rewardsEnt = rewardsRepository?.syncAfterSignIn(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { firebaseAuth }
+            )
+            if (rewardsEnt != null && firebaseAuth?.currentUser?.uid == profile.uid) {
+                entitlementRepository.verifyEntitlementFromServer(
+                    signedInUid = profile.uid,
+                    firebaseAuthProvider = { firebaseAuth },
+                    triggerBackendRefresh = false
+                )
             }
         }
     }
@@ -268,6 +285,20 @@ class NovaAuthManager(
             if (auth.currentUser?.uid == profile.uid) {
                 _uiState.value = _uiState.value.copy(entitlement = entitlementResult.entitlement)
             }
+            val rewardsEnt = rewardsRepository?.syncAfterSignIn(
+                signedInUid = profile.uid,
+                firebaseAuthProvider = { auth }
+            )
+            if (rewardsEnt != null && auth.currentUser?.uid == profile.uid) {
+                val refreshed = entitlementRepository.verifyEntitlementFromServer(
+                    signedInUid = profile.uid,
+                    firebaseAuthProvider = { auth },
+                    triggerBackendRefresh = false
+                )
+                if (auth.currentUser?.uid == profile.uid) {
+                    _uiState.value = _uiState.value.copy(entitlement = refreshed.entitlement)
+                }
+            }
         } catch (_: GetCredentialCancellationException) {
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
@@ -318,6 +349,7 @@ class NovaAuthManager(
         lastObservedUid = null
         entitlementRepository.resetToFree()
         cloudSyncRepository.resetState()
+        rewardsRepository?.resetState()
         _uiState.value = _uiState.value.copy(
             isLoading = false,
             userProfile = null,
@@ -348,7 +380,49 @@ class NovaAuthManager(
             if (firebaseAuth?.currentUser?.uid == uid) {
                 _uiState.value = _uiState.value.copy(entitlement = result.entitlement)
             }
+            rewardsRepository?.refreshRewardsStatus(
+                signedInUid = uid,
+                firebaseAuthProvider = { firebaseAuth }
+            )
         }
+    }
+
+    suspend fun refreshRewards() {
+        val uid = firebaseAuth?.currentUser?.uid ?: return
+        rewardsRepository?.refreshRewardsStatus(
+            signedInUid = uid,
+            firebaseAuthProvider = { firebaseAuth }
+        )
+    }
+
+    suspend fun redeemGiftCode(rawCode: String): RewardsRepository.RedeemGiftCodeResult? {
+        val uid = firebaseAuth?.currentUser?.uid ?: run {
+            _uiState.value = _uiState.value.copy(
+                errorMessage = "Sign in with Google to redeem a gift code."
+            )
+            return null
+        }
+        val repo = rewardsRepository ?: return null
+        val outcome = repo.redeemGiftCode(
+            signedInUid = uid,
+            rawCode = rawCode,
+            firebaseAuthProvider = { firebaseAuth }
+        )
+        if (outcome.ok) {
+            val refreshed = entitlementRepository.verifyEntitlementFromServer(
+                signedInUid = uid,
+                firebaseAuthProvider = { firebaseAuth },
+                triggerBackendRefresh = false
+            )
+            if (firebaseAuth?.currentUser?.uid == uid) {
+                _uiState.value = _uiState.value.copy(entitlement = refreshed.entitlement)
+            }
+        }
+        return outcome
+    }
+
+    fun clearRewardMessages() {
+        rewardsRepository?.clearRedeemMessages()
     }
 
     suspend fun restorePurchases() {
