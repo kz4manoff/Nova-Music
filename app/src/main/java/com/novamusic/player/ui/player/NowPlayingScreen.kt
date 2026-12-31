@@ -57,6 +57,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -125,9 +127,13 @@ import com.novamusic.player.ui.components.novaDirectionalDrag
 import com.novamusic.player.ui.components.rememberNovaHaptic
 import com.novamusic.player.ui.components.resolveHorizontalTrackAction
 import com.novamusic.player.ui.components.shouldTriggerVerticalDismiss
+import com.novamusic.player.ui.premium.FounderGoldGlow
+import com.novamusic.player.ui.premium.FounderGoldPrimary
 import com.novamusic.player.ui.theme.LocalArtworkPalette
 import com.novamusic.player.ui.theme.LocalNovaColors
 import com.novamusic.player.ui.theme.NovaMonoTelemetry
+import com.novamusic.player.ui.theme.NovaRedGlow
+import com.novamusic.player.ui.theme.NovaRedPrimary
 import com.novamusic.player.utils.FormatUtils
 import java.util.Locale
 import kotlin.math.abs
@@ -141,7 +147,11 @@ fun NowPlayingScreen(
     onOpenLyrics: (Song) -> Unit,
     onOpenAlbum: ((Long) -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
-    onCollapseProgress: (Float) -> Unit = {}
+    onCollapseProgress: (Float) -> Unit = {},
+    isProActive: Boolean = false,
+    isFounderPro: Boolean = false,
+    activeProEffectsCount: Int = 0,
+    onOpenStudioProQuickPanel: (() -> Unit)? = null
 ) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
@@ -328,14 +338,31 @@ fun NowPlayingScreen(
                     }
                 }
 
-                LiquidGlassIconButton(
-                    icon = Icons.Rounded.MoreVert,
-                    contentDescription = "Player Options",
-                    active = showOptionsMenu,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                    onClick = { showOptionsMenu = true }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenStudioProQuickPanel != null) {
+                        NovaProQuickAccessButton(
+                            isProActive = isProActive,
+                            isFounderPro = isFounderPro,
+                            hasActiveEffects = activeProEffectsCount > 0,
+                            reducedMotion = reducedMotion,
+                            onClick = {
+                                performHaptic()
+                                onOpenStudioProQuickPanel()
+                            }
+                        )
+                    }
+                    LiquidGlassIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "Player Options",
+                        active = showOptionsMenu,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = { showOptionsMenu = true }
+                    )
+                }
             }
 
             if (song == null) {
@@ -1448,3 +1475,91 @@ private fun QueueBottomSheet(
         }
     }
 }
+
+@Composable
+private fun NovaProQuickAccessButton(
+    isProActive: Boolean,
+    isFounderPro: Boolean,
+    hasActiveEffects: Boolean,
+    reducedMotion: Boolean,
+    onClick: () -> Unit
+) {
+    val accent = if (isFounderPro) FounderGoldPrimary else NovaRedPrimary
+    val accentGlow = if (isFounderPro) FounderGoldGlow else NovaRedGlow
+
+    val glowAlpha by if (reducedMotion) {
+        remember { mutableStateOf(if (isProActive || hasActiveEffects) 0.62f else 0.36f) }
+    } else {
+        val transition = rememberInfiniteTransition(label = "np_pro_btn_glow")
+        transition.animateFloat(
+            initialValue = if (isProActive || hasActiveEffects) 0.36f else 0.22f,
+            targetValue = if (isProActive || hasActiveEffects) 0.84f else 0.56f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1950, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "np_pro_btn_alpha"
+        )
+    }
+
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .height(38.dp)
+            .shadow(
+                elevation = if (hasActiveEffects || isProActive) 10.dp else 4.dp,
+                shape = shape,
+                ambientColor = accentGlow.copy(alpha = glowAlpha * 0.55f),
+                spotColor = accentGlow.copy(alpha = glowAlpha * 0.65f)
+            )
+            .clip(shape)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        if (isFounderPro) Color(0xCC2A1E08) else Color(0xCC1E0A0E),
+                        Color(0xD9121212)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        accentGlow.copy(alpha = glowAlpha),
+                        accent.copy(alpha = glowAlpha * 0.72f)
+                    )
+                ),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = if (isFounderPro) Icons.Rounded.WorkspacePremium else Icons.Rounded.AutoAwesome,
+            contentDescription = "Open NOVA Studio PRO Quick Panel",
+            tint = if (isFounderPro) FounderGoldGlow else accentGlow,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = "PRO",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.8.sp
+            ),
+            color = Color.White,
+            maxLines = 1
+        )
+        if (hasActiveEffects) {
+            Box(
+                modifier = Modifier
+                    .size(5.5.dp)
+                    .clip(CircleShape)
+                    .background(if (isFounderPro) FounderGoldGlow else accentGlow)
+            )
+        }
+    }
+}
+

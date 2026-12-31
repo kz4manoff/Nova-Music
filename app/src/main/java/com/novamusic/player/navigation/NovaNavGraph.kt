@@ -104,9 +104,11 @@ import com.novamusic.player.ui.home.HomeViewModel
 import com.novamusic.player.ui.library.CollectionDetailScreen
 import com.novamusic.player.ui.library.LibraryScreen
 import com.novamusic.player.ui.library.LibraryViewModel
+import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.ui.player.LyricsScreen
 import com.novamusic.player.ui.player.NowPlayingScreen
 import com.novamusic.player.ui.player.PlayerViewModel
+import com.novamusic.player.ui.player.StudioProQuickAccessSheet
 import com.novamusic.player.ui.playlists.PlaylistDetailScreen
 import com.novamusic.player.ui.playlists.PlaylistsScreen
 import com.novamusic.player.ui.playlists.PlaylistsViewModel
@@ -170,7 +172,10 @@ fun NovaMainAppShell(
     val youTubeState by youTubeViewModel.uiState.collectAsStateWithLifecycle()
     val youTubePlaylists by youTubeViewModel.playlists.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val audioEffectsState by audioEffectsViewModel.effectsState.collectAsStateWithLifecycle()
+    val premiumAccessState by audioEffectsViewModel.accessState.collectAsStateWithLifecycle()
     var showNowPlaying by remember { mutableStateOf(openNowPlayingTrigger > 0) }
+    var showStudioProQuickSheet by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
     var lyricsTargetSong by remember { mutableStateOf<Song?>(null) }
     var nowPlayingCollapseProgress by remember { mutableFloatStateOf(0f) }
@@ -185,6 +190,7 @@ fun NovaMainAppShell(
 
     val openUpdatesDestination: () -> Unit = {
         showNowPlaying = false
+        showStudioProQuickSheet = false
         lyricsTargetSong = null
         showAudioOutputSheet = false
         val routeNow = navController.currentBackStackEntry?.destination?.route
@@ -1151,29 +1157,50 @@ fun NovaMainAppShell(
                         .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {
+                    val activeProEffectsCount = remember(audioEffectsState, appSettings, playerState.playbackMode, premiumAccessState.isProActive) {
+                        if (!premiumAccessState.isProActive) 0
+                        else {
+                            var count = 0
+                            if (audioEffectsState.reverb.enabled) count++
+                            if (audioEffectsState.spatial.enabled) count++
+                            if (playerState.playbackMode == PlaybackMode.SMART_SHUFFLE) count++
+                            if (appSettings.smoothTransitionsEnabled) count++
+                            if (appSettings.gaplessPlayback) count++
+                            if (appSettings.smartSilenceEnabled) count++
+                            count
+                        }
+                    }
                     NowPlayingScreen(
                         viewModel = playerViewModel,
                         onCollapse = {
                             nowPlayingCollapseProgress = 0f
+                            showStudioProQuickSheet = false
                             showNowPlaying = false
                         },
                         onOpenEqualizer = {
                             nowPlayingCollapseProgress = 0f
+                            showStudioProQuickSheet = false
                             showNowPlaying = false
                             navController.navigate(NovaDestinations.EQUALIZER)
                         },
                         onOpenLyrics = { song -> lyricsTargetSong = song },
                         onOpenAlbum = { albumId ->
                             nowPlayingCollapseProgress = 0f
+                            showStudioProQuickSheet = false
                             showNowPlaying = false
                             navController.navigate(NovaDestinations.albumDetail(albumId))
                         },
                         onOpenArtist = { artistName ->
                             nowPlayingCollapseProgress = 0f
+                            showStudioProQuickSheet = false
                             showNowPlaying = false
                             navController.navigate(NovaDestinations.artistDetail(artistName))
                         },
-                        onCollapseProgress = { progress -> nowPlayingCollapseProgress = progress }
+                        onCollapseProgress = { progress -> nowPlayingCollapseProgress = progress },
+                        isProActive = premiumAccessState.isProActive,
+                        isFounderPro = premiumAccessState.isFounderPro,
+                        activeProEffectsCount = activeProEffectsCount,
+                        onOpenStudioProQuickPanel = { showStudioProQuickSheet = true }
                     )
                 }
             }
@@ -1236,6 +1263,34 @@ fun NovaMainAppShell(
                     onOpenSystemOutput = { playerViewModel.openSystemSoundOutputPanel(context) },
                     onOpenBluetoothSettings = { playerViewModel.openBluetoothSettings(context) },
                     onDismiss = { showAudioOutputSheet = false }
+                )
+            }
+
+            if (showStudioProQuickSheet && showNowPlaying) {
+                StudioProQuickAccessSheet(
+                    playerViewModel = playerViewModel,
+                    audioEffectsViewModel = audioEffectsViewModel,
+                    equalizerViewModel = equalizerViewModel,
+                    settingsViewModel = settingsViewModel,
+                    onOpenStudioPro = {
+                        showStudioProQuickSheet = false
+                        nowPlayingCollapseProgress = 0f
+                        showNowPlaying = false
+                        openStudioPro()
+                    },
+                    onOpenEqualizer = {
+                        showStudioProQuickSheet = false
+                        nowPlayingCollapseProgress = 0f
+                        showNowPlaying = false
+                        navController.navigate(NovaDestinations.EQUALIZER) { launchSingleTop = true }
+                    },
+                    onOpenAudioEffects = {
+                        showStudioProQuickSheet = false
+                        nowPlayingCollapseProgress = 0f
+                        showNowPlaying = false
+                        navController.navigate(NovaDestinations.AUDIO_EFFECTS) { launchSingleTop = true }
+                    },
+                    onDismiss = { showStudioProQuickSheet = false }
                 )
             }
 

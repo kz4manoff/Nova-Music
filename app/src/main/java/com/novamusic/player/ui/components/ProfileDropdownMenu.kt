@@ -10,27 +10,31 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
@@ -53,17 +58,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -75,10 +83,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import com.novamusic.player.auth.AuthUiState
+import com.novamusic.player.auth.SubscriptionEntitlement
 import com.novamusic.player.auth.SubscriptionTier
 import com.novamusic.player.ui.premium.FounderGoldGlow
 import com.novamusic.player.ui.premium.FounderGoldPrimary
@@ -87,6 +94,7 @@ import com.novamusic.player.ui.theme.NovaMonoTelemetry
 import com.novamusic.player.ui.theme.NovaRedGlow
 import com.novamusic.player.ui.theme.NovaRedPrimary
 import com.novamusic.player.ui.theme.NovaRedSecondary
+import kotlin.math.roundToInt
 
 data class ProfileMenuActions(
     val onViewProfile: () -> Unit,
@@ -102,6 +110,47 @@ data class ProfileMenuActions(
     val onSignIn: () -> Unit
 )
 
+internal enum class MembershipBadgeStatus(val label: String) {
+    FOUNDER("FOUNDER"),
+    ACTIVE("ACTIVE"),
+    EXPIRED("EXPIRED"),
+    FREE("FREE")
+}
+
+internal fun resolveMembershipBadgeStatus(
+    authState: AuthUiState,
+    nowEpochMs: Long = System.currentTimeMillis()
+): MembershipBadgeStatus {
+    val effectiveTier = if (authState.isSignedIn) {
+        authState.entitlement.effectiveTierForUser(
+            signedInUid = authState.userProfile?.uid,
+            nowEpochMs = nowEpochMs
+        )
+    } else {
+        SubscriptionTier.FREE
+    }
+    if (effectiveTier == SubscriptionTier.FOUNDER_PRO) return MembershipBadgeStatus.FOUNDER
+    if (effectiveTier == SubscriptionTier.PRO) return MembershipBadgeStatus.ACTIVE
+
+    val ent = authState.entitlement
+    val statusLower = ent.status.trim().lowercase()
+    val subStatusLower = ent.subscriptionStatus?.trim()?.lowercase().orEmpty()
+    val isRevoked = statusLower == SubscriptionEntitlement.STATUS_REVOKED ||
+        subStatusLower == SubscriptionEntitlement.STATUS_REVOKED
+    val hasExpiredTimestamp = ent.expiresAtEpochMs?.let { it in 1L..nowEpochMs } == true
+
+    if (
+        authState.isSignedIn &&
+        !isRevoked &&
+        (statusLower == SubscriptionEntitlement.STATUS_EXPIRED ||
+            subStatusLower == SubscriptionEntitlement.STATUS_EXPIRED ||
+            (hasExpiredTimestamp && ent.source != SubscriptionEntitlement.SOURCE_NONE))
+    ) {
+        return MembershipBadgeStatus.EXPIRED
+    }
+    return MembershipBadgeStatus.FREE
+}
+
 @Composable
 fun ProfileAvatarMenuButton(
     authState: AuthUiState,
@@ -112,10 +161,10 @@ fun ProfileAvatarMenuButton(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val performHaptic = rememberNovaHaptic()
-    val density = LocalDensity.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
+    var isDrawerMounted by remember { mutableStateOf(false) }
     val transitionState = remember { MutableTransitionState(false) }
     var showSignOutDialog by remember { mutableStateOf(false) }
 
@@ -134,9 +183,14 @@ fun ProfileAvatarMenuButton(
 
     val isPremium = authState.isPremiumActive
     val profile = authState.userProfile
-    val popupOffsetY = with(density) { (size + 8.dp).roundToPx() }
 
-    val dismissMenu: () -> Unit = {
+    val openDrawer: () -> Unit = {
+        performHaptic()
+        isDrawerMounted = true
+        transitionState.targetState = true
+    }
+
+    val dismissDrawer: () -> Unit = {
         transitionState.targetState = false
     }
 
@@ -144,6 +198,22 @@ fun ProfileAvatarMenuButton(
         performHaptic()
         transitionState.targetState = false
         action()
+    }
+
+    LaunchedEffect(
+        isDrawerMounted,
+        transitionState.isIdle,
+        transitionState.currentState,
+        transitionState.targetState
+    ) {
+        if (
+            isDrawerMounted &&
+            transitionState.isIdle &&
+            !transitionState.currentState &&
+            !transitionState.targetState
+        ) {
+            isDrawerMounted = false
+        }
     }
 
     Box(modifier = modifier) {
@@ -174,7 +244,10 @@ fun ProfileAvatarMenuButton(
                     brush = Brush.linearGradient(
                         colors = when {
                             isPremium -> listOf(NovaRedGlow, NovaRedPrimary, Color.White.copy(alpha = 0.45f))
-                            transitionState.targetState -> listOf(Color.White.copy(alpha = 0.55f), NovaRedGlow.copy(alpha = 0.55f))
+                            transitionState.targetState -> listOf(
+                                Color.White.copy(alpha = 0.55f),
+                                NovaRedGlow.copy(alpha = 0.55f)
+                            )
                             else -> listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.10f))
                         }
                     ),
@@ -183,10 +256,7 @@ fun ProfileAvatarMenuButton(
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
-                    onClick = {
-                        performHaptic()
-                        transitionState.targetState = !transitionState.targetState
-                    }
+                    onClick = openDrawer
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -203,7 +273,7 @@ fun ProfileAvatarMenuButton(
                 if (!profile.photoUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = profile.photoUrl,
-                        contentDescription = "Profile menu",
+                        contentDescription = "Open account menu",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
@@ -213,7 +283,7 @@ fun ProfileAvatarMenuButton(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Person,
-                    contentDescription = "Profile menu",
+                    contentDescription = "Open account menu",
                     tint = Color.White,
                     modifier = Modifier.size(21.dp)
                 )
@@ -231,67 +301,31 @@ fun ProfileAvatarMenuButton(
                     .border(1.5.dp, Color.Black.copy(alpha = 0.85f), CircleShape)
             )
         }
+    }
 
-        if (transitionState.currentState || transitionState.targetState) {
-            Popup(
-                alignment = Alignment.TopEnd,
-                offset = IntOffset(x = 0, y = popupOffsetY),
-                onDismissRequest = dismissMenu,
-                properties = PopupProperties(
-                    focusable = true,
-                    dismissOnBackPress = true,
-                    dismissOnClickOutside = true,
-                    clippingEnabled = true
-                )
-            ) {
-                AnimatedVisibility(
-                    visibleState = transitionState,
-                    enter = if (reducedMotion) {
-                        fadeIn(snap())
-                    } else {
-                        fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                            scaleIn(
-                                initialScale = 0.88f,
-                                transformOrigin = TransformOrigin(1f, 0f),
-                                animationSpec = spring(
-                                    dampingRatio = 0.84f,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            )
-                    },
-                    exit = if (reducedMotion) {
-                        fadeOut(snap())
-                    } else {
-                        fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                            scaleOut(
-                                targetScale = 0.92f,
-                                transformOrigin = TransformOrigin(1f, 0f),
-                                animationSpec = tween(140, easing = FastOutSlowInEasing)
-                            )
-                    }
-                ) {
-                    ProfileDropdownContent(
-                        authState = authState,
-                        hasPendingUpdate = hasPendingUpdate,
-                        onViewProfile = { invokeAndDismiss(actions.onViewProfile) },
-                        onChangeProfile = { invokeAndDismiss(actions.onChangeProfile) },
-                        onOpenStudioPro = { invokeAndDismiss(actions.onOpenStudioPro) },
-                        onOpenListeningHistory = { invokeAndDismiss(actions.onOpenListeningHistory) },
-                        onOpenPlaylists = { invokeAndDismiss(actions.onOpenPlaylists) },
-                        onOpenFavorites = { invokeAndDismiss(actions.onOpenFavorites) },
-                        onOpenSettings = { invokeAndDismiss(actions.onOpenSettings) },
-                        onOpenHelpSupport = { invokeAndDismiss(actions.onOpenHelpSupport) },
-                        onOpenPrivacy = { invokeAndDismiss(actions.onOpenPrivacy) },
-                        onSignOutClick = {
-                            performHaptic()
-                            transitionState.targetState = false
-                            showSignOutDialog = true
-                        },
-                        onSignInClick = { invokeAndDismiss(actions.onSignIn) }
-                    )
-                }
-            }
-        }
+    if (isDrawerMounted) {
+        AccountSideDrawerOverlay(
+            transitionState = transitionState,
+            reducedMotion = reducedMotion,
+            authState = authState,
+            hasPendingUpdate = hasPendingUpdate,
+            onDismiss = dismissDrawer,
+            onViewProfile = { invokeAndDismiss(actions.onViewProfile) },
+            onEditProfile = { invokeAndDismiss(actions.onChangeProfile) },
+            onOpenStudioPro = { invokeAndDismiss(actions.onOpenStudioPro) },
+            onOpenListeningHistory = { invokeAndDismiss(actions.onOpenListeningHistory) },
+            onOpenPlaylists = { invokeAndDismiss(actions.onOpenPlaylists) },
+            onOpenFavorites = { invokeAndDismiss(actions.onOpenFavorites) },
+            onOpenSettings = { invokeAndDismiss(actions.onOpenSettings) },
+            onOpenHelpSupport = { invokeAndDismiss(actions.onOpenHelpSupport) },
+            onOpenPrivacy = { invokeAndDismiss(actions.onOpenPrivacy) },
+            onSignOutClick = {
+                performHaptic()
+                transitionState.targetState = false
+                showSignOutDialog = true
+            },
+            onSignInClick = { invokeAndDismiss(actions.onSignIn) }
+        )
     }
 
     if (showSignOutDialog) {
@@ -308,11 +342,183 @@ fun ProfileAvatarMenuButton(
 }
 
 @Composable
-private fun ProfileDropdownContent(
+private fun AccountSideDrawerOverlay(
+    transitionState: MutableTransitionState<Boolean>,
+    reducedMotion: Boolean,
     authState: AuthUiState,
     hasPendingUpdate: Boolean,
+    onDismiss: () -> Unit,
     onViewProfile: () -> Unit,
-    onChangeProfile: () -> Unit,
+    onEditProfile: () -> Unit,
+    onOpenStudioPro: () -> Unit,
+    onOpenListeningHistory: () -> Unit,
+    onOpenPlaylists: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenHelpSupport: () -> Unit,
+    onOpenPrivacy: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onSignInClick: () -> Unit
+) {
+    val density = LocalDensity.current
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val dismissThresholdPx = remember(density) { with(density) { 88.dp.toPx() } }
+    val settledDragOffset by animateFloatAsState(
+        targetValue = dragOffsetPx,
+        animationSpec = if (dragOffsetPx == 0f && !reducedMotion) {
+            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            snap()
+        },
+        label = "account_drawer_drag_offset"
+    )
+
+    LaunchedEffect(transitionState.targetState) {
+        if (transitionState.targetState) {
+            dragOffsetPx = 0f
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val drawerWidth = if (maxWidth >= 600.dp) {
+                376.dp
+            } else {
+                (maxWidth * 0.84f).coerceIn(284.dp, 356.dp)
+            }
+
+            // Dark translucent scrim behind the drawer
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = if (reducedMotion) {
+                    fadeIn(snap())
+                } else {
+                    fadeIn(tween(durationMillis = 240, easing = FastOutSlowInEasing))
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(snap())
+                } else {
+                    fadeOut(tween(durationMillis = 200, easing = FastOutSlowInEasing))
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.64f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                )
+            }
+
+            // Right-side slide-out drawer panel
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = if (reducedMotion) {
+                    fadeIn(snap())
+                } else {
+                    slideInHorizontally(
+                        initialOffsetX = { fullWidth -> fullWidth },
+                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(tween(durationMillis = 200, easing = FastOutSlowInEasing))
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(snap())
+                } else {
+                    slideOutHorizontally(
+                        targetOffsetX = { fullWidth -> fullWidth },
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing)
+                    ) + fadeOut(tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                val drawerShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
+                Box(
+                    modifier = Modifier
+                        .width(drawerWidth)
+                        .fillMaxHeight()
+                        .offset { IntOffset(x = settledDragOffset.roundToInt().coerceAtLeast(0), y = 0) }
+                        .draggable(
+                            orientation = Orientation.Horizontal,
+                            state = rememberDraggableState { delta ->
+                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+                            },
+                            onDragStopped = { velocity ->
+                                if (dragOffsetPx > dismissThresholdPx || velocity > 900f) {
+                                    onDismiss()
+                                } else {
+                                    dragOffsetPx = 0f
+                                }
+                            }
+                        )
+                        .clip(drawerShape)
+                        .background(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xF815151A),
+                                    Color(0xFA0E0E12),
+                                    Color(0xFC08080A)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 0.85.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.22f),
+                                    Color.White.copy(alpha = 0.08f),
+                                    Color.White.copy(alpha = 0.04f)
+                                )
+                            ),
+                            shape = drawerShape
+                        )
+                        // Swallow taps inside the panel so they never dismiss via scrim
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    AccountDrawerContent(
+                        authState = authState,
+                        hasPendingUpdate = hasPendingUpdate,
+                        onDismiss = onDismiss,
+                        onViewProfile = onViewProfile,
+                        onEditProfile = onEditProfile,
+                        onOpenStudioPro = onOpenStudioPro,
+                        onOpenListeningHistory = onOpenListeningHistory,
+                        onOpenPlaylists = onOpenPlaylists,
+                        onOpenFavorites = onOpenFavorites,
+                        onOpenSettings = onOpenSettings,
+                        onOpenHelpSupport = onOpenHelpSupport,
+                        onOpenPrivacy = onOpenPrivacy,
+                        onSignOutClick = onSignOutClick,
+                        onSignInClick = onSignInClick
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountDrawerContent(
+    authState: AuthUiState,
+    hasPendingUpdate: Boolean,
+    onDismiss: () -> Unit,
+    onViewProfile: () -> Unit,
+    onEditProfile: () -> Unit,
     onOpenStudioPro: () -> Unit,
     onOpenListeningHistory: () -> Unit,
     onOpenPlaylists: () -> Unit,
@@ -328,185 +534,134 @@ private fun ProfileDropdownContent(
     val effectiveTier = authState.effectiveTier
     val isFounder = effectiveTier == SubscriptionTier.FOUNDER_PRO
     val isPremium = effectiveTier.isPaidOrFounder
+    val membershipStatus = resolveMembershipBadgeStatus(authState)
 
-    LiquidGlassSurface(
+    Column(
         modifier = Modifier
-            .widthIn(min = 248.dp, max = 282.dp)
-            .heightIn(max = 560.dp),
-        shape = RoundedCornerShape(24.dp),
-        opaqueSurface = true,
-        highlighted = isPremium,
-        accentTint = when (effectiveTier) {
-            SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary
-            SubscriptionTier.PRO -> NovaRedPrimary
-            SubscriptionTier.FREE -> null
-        },
-        elevation = 22.dp,
-        contentPadding = PaddingValues(vertical = 10.dp)
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
+        // A. ACCOUNT HEADER (fixed at top)
+        AccountDrawerHeader(
+            displayName = profile?.safeDisplayName ?: "NOVA Listener",
+            email = profile?.email?.takeIf { it.isNotBlank() } ?: "Sign in with Google",
+            photoUrl = profile?.photoUrl,
+            initials = profile?.initials,
+            effectiveTier = effectiveTier,
+            isPremium = isPremium,
+            onHeaderClick = if (isSignedIn) onViewProfile else onSignInClick,
+            onCloseClick = onDismiss
+        )
+
+        DrawerSectionDivider()
+
+        // Scrollable middle sections
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .padding(bottom = 12.dp)
         ) {
-            // Mini account header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = if (isSignedIn) onViewProfile else onSignInClick)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp)
-            ) {
-                MiniMenuAvatar(
-                    photoUrl = profile?.photoUrl,
-                    initials = profile?.initials,
-                    isPremium = isPremium
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = profile?.safeDisplayName ?: "NOVA Listener",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = profile?.email?.takeIf { it.isNotBlank() } ?: "Sign in with Google",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            when (effectiveTier) {
-                                SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary.copy(alpha = 0.28f)
-                                SubscriptionTier.PRO -> NovaRedPrimary.copy(alpha = 0.28f)
-                                SubscriptionTier.FREE -> Color.White.copy(alpha = 0.08f)
-                            }
-                        )
-                        .border(
-                            width = 0.7.dp,
-                            color = when (effectiveTier) {
-                                SubscriptionTier.FOUNDER_PRO -> FounderGoldPrimary.copy(alpha = 0.78f)
-                                SubscriptionTier.PRO -> NovaRedGlow.copy(alpha = 0.65f)
-                                SubscriptionTier.FREE -> Color.White.copy(alpha = 0.14f)
-                            },
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = when (effectiveTier) {
-                            SubscriptionTier.FOUNDER_PRO -> "FOUNDER"
-                            SubscriptionTier.PRO -> "PRO"
-                            SubscriptionTier.FREE -> "FREE"
-                        },
-                        style = NovaMonoTelemetry.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                        color = when (effectiveTier) {
-                            SubscriptionTier.FOUNDER_PRO -> FounderGoldGlow
-                            SubscriptionTier.PRO -> Color.White
-                            SubscriptionTier.FREE -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-
-            MenuSectionDivider()
-
-            // Section 1: Account
-            MenuSectionLabel(title = "ACCOUNT")
-            MenuActionRow(
+            // B. MY ACCOUNT
+            DrawerSectionLabel(title = "MY ACCOUNT")
+            DrawerActionRow(
                 icon = Icons.Rounded.Person,
                 label = "View Profile",
                 onClick = onViewProfile
             )
-            MenuActionRow(
+            DrawerActionRow(
                 icon = Icons.Rounded.Edit,
-                label = "Change Profile",
-                onClick = onChangeProfile
+                label = "Edit Profile",
+                onClick = onEditProfile
             )
 
-            MenuSectionDivider()
+            DrawerSectionDivider(verticalPadding = 8.dp)
 
-            // Section 2: Your NOVA MUSIC
-            MenuSectionLabel(title = "YOUR NOVA MUSIC")
-            MenuActionRow(
-                icon = Icons.Rounded.AutoAwesome,
-                label = if (isFounder) "FOUNDER PRO" else if (isPremium) "Studio PRO" else "Upgrade to Studio PRO",
-                iconTint = when {
-                    isFounder -> FounderGoldGlow
-                    isPremium -> NovaRedGlow
-                    else -> null
-                },
-                trailingBadge = when (effectiveTier) {
-                    SubscriptionTier.FOUNDER_PRO -> "FOUNDER"
-                    SubscriptionTier.PRO -> "ACTIVE"
-                    SubscriptionTier.FREE -> "PRO"
-                },
-                trailingBadgeAccent = true,
-                onClick = onOpenStudioPro
-            )
-            MenuActionRow(
+            // C. MY MUSIC
+            DrawerSectionLabel(title = "MY MUSIC")
+            DrawerActionRow(
                 icon = Icons.Rounded.History,
                 label = "Listening History",
                 onClick = onOpenListeningHistory
             )
-            MenuActionRow(
+            DrawerActionRow(
                 icon = Icons.Rounded.QueueMusic,
-                label = "Your Playlists",
+                label = "My Playlists",
                 onClick = onOpenPlaylists
             )
-            MenuActionRow(
+            DrawerActionRow(
                 icon = Icons.Rounded.Favorite,
                 label = "Favorites",
                 onClick = onOpenFavorites
             )
 
-            MenuSectionDivider()
+            DrawerSectionDivider(verticalPadding = 8.dp)
 
-            // Section 3: Application
-            MenuSectionLabel(title = "APPLICATION")
-            MenuActionRow(
+            // D. MEMBERSHIP
+            DrawerSectionLabel(title = "MEMBERSHIP")
+            DrawerMembershipCard(
+                isFounder = isFounder,
+                status = membershipStatus,
+                onClick = onOpenStudioPro
+            )
+
+            DrawerSectionDivider(verticalPadding = 8.dp)
+
+            // E. PREFERENCES & SUPPORT
+            DrawerSectionLabel(title = "PREFERENCES & SUPPORT")
+            DrawerActionRow(
                 icon = Icons.Rounded.Settings,
                 label = "Settings",
                 showUpdateDot = hasPendingUpdate,
                 onClick = onOpenSettings
             )
-            MenuActionRow(
+            DrawerActionRow(
                 icon = Icons.AutoMirrored.Rounded.HelpOutline,
                 label = "Help & Support",
                 onClick = onOpenHelpSupport
             )
-            MenuActionRow(
+            DrawerActionRow(
                 icon = Icons.Rounded.Policy,
                 label = "Privacy",
                 onClick = onOpenPrivacy
             )
+        }
 
-            MenuSectionDivider()
-
-            // Section 4: Account Actions
-            MenuSectionLabel(title = "ACCOUNT ACTIONS")
+        // F. ACCOUNT ACTIONS (pinned cleanly at bottom)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.08f),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, 0f),
+                        strokeWidth = 1f
+                    )
+                }
+                .background(Color.Black.copy(alpha = 0.24f))
+                .padding(top = 6.dp, bottom = 12.dp)
+        ) {
+            DrawerSectionLabel(title = "ACCOUNT ACTIONS")
             if (isSignedIn) {
-                MenuActionRow(
+                DrawerActionRow(
                     icon = Icons.AutoMirrored.Rounded.Logout,
                     label = "Sign Out",
                     labelColor = NovaRedGlow,
                     iconTint = NovaRedGlow,
+                    iconContainerColor = NovaRedPrimary.copy(alpha = 0.14f),
                     showChevron = false,
                     onClick = onSignOutClick
                 )
             } else {
-                MenuActionRow(
+                DrawerActionRow(
                     icon = Icons.AutoMirrored.Rounded.Login,
                     label = "Continue with Google",
                     labelColor = Color.White,
                     iconTint = NovaRedGlow,
+                    iconContainerColor = NovaRedPrimary.copy(alpha = 0.16f),
                     onClick = onSignInClick
                 )
             }
@@ -515,23 +670,142 @@ private fun ProfileDropdownContent(
 }
 
 @Composable
-private fun MiniMenuAvatar(
+private fun AccountDrawerHeader(
+    displayName: String,
+    email: String,
     photoUrl: String?,
     initials: String?,
-    isPremium: Boolean
+    effectiveTier: SubscriptionTier,
+    isPremium: Boolean,
+    onHeaderClick: () -> Unit,
+    onCloseClick: () -> Unit
+) {
+    val isFounder = effectiveTier == SubscriptionTier.FOUNDER_PRO
+    val closeInteraction = remember { MutableInteractionSource() }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onHeaderClick)
+            .padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp)
+    ) {
+        DrawerProfileAvatar(
+            photoUrl = photoUrl,
+            initials = initials,
+            effectiveTier = effectiveTier
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.5.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isPremium) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isFounder) FounderGoldPrimary.copy(alpha = 0.24f)
+                                else NovaRedPrimary.copy(alpha = 0.26f)
+                            )
+                            .border(
+                                width = 0.75.dp,
+                                color = if (isFounder) FounderGoldPrimary.copy(alpha = 0.72f)
+                                else NovaRedGlow.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (isFounder) "FOUNDER" else "PRO",
+                            style = NovaMonoTelemetry.copy(
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = if (isFounder) FounderGoldGlow else Color.White
+                        )
+                    }
+                }
+            }
+            Text(
+                text = email,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.06f))
+                .border(0.7.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                .clickable(
+                    interactionSource = closeInteraction,
+                    indication = null,
+                    onClick = onCloseClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close account menu",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerProfileAvatar(
+    photoUrl: String?,
+    initials: String?,
+    effectiveTier: SubscriptionTier
 ) {
     val novaColors = LocalNovaColors.current
+    val isFounder = effectiveTier == SubscriptionTier.FOUNDER_PRO
+    val isPremium = effectiveTier.isPaidOrFounder
+
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(52.dp)
             .clip(CircleShape)
             .background(
-                if (isPremium) Brush.linearGradient(listOf(NovaRedPrimary, NovaRedGlow))
-                else Brush.linearGradient(listOf(novaColors.recessedSurface, Color.White.copy(alpha = 0.14f)))
+                when {
+                    isFounder -> Brush.linearGradient(listOf(FounderGoldPrimary, FounderGoldGlow))
+                    isPremium -> Brush.linearGradient(listOf(NovaRedPrimary, NovaRedGlow))
+                    else -> Brush.linearGradient(
+                        listOf(novaColors.recessedSurface, Color.White.copy(alpha = 0.14f))
+                    )
+                }
             )
             .border(
-                width = if (isPremium) 1.2.dp else 0.8.dp,
-                color = if (isPremium) NovaRedGlow.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.22f),
+                width = if (isPremium) 1.5.dp else 0.9.dp,
+                color = when {
+                    isFounder -> FounderGoldGlow.copy(alpha = 0.9f)
+                    isPremium -> NovaRedGlow.copy(alpha = 0.85f)
+                    else -> Color.White.copy(alpha = 0.24f)
+                },
                 shape = CircleShape
             ),
         contentAlignment = Alignment.Center
@@ -539,9 +813,9 @@ private fun MiniMenuAvatar(
         if (!initials.isNullOrBlank()) {
             Text(
                 text = initials,
-                style = MaterialTheme.typography.labelLarge.copy(
+                style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 17.sp
                 ),
                 color = Color.White
             )
@@ -559,81 +833,237 @@ private fun MiniMenuAvatar(
             Icon(
                 imageVector = Icons.Rounded.Person,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(19.dp)
+                tint = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.size(25.dp)
             )
         }
     }
 }
 
 @Composable
-private fun MenuSectionLabel(title: String) {
+private fun DrawerMembershipCard(
+    isFounder: Boolean,
+    status: MembershipBadgeStatus,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val isActive = status == MembershipBadgeStatus.ACTIVE || status == MembershipBadgeStatus.FOUNDER
+    val accentColor = if (isFounder) FounderGoldPrimary else NovaRedPrimary
+    val accentGlow = if (isFounder) FounderGoldGlow else NovaRedGlow
+
+    val badgeBg = when (status) {
+        MembershipBadgeStatus.FOUNDER -> FounderGoldPrimary.copy(alpha = 0.26f)
+        MembershipBadgeStatus.ACTIVE -> NovaRedPrimary.copy(alpha = 0.28f)
+        MembershipBadgeStatus.EXPIRED -> Color(0x33FF9F43)
+        MembershipBadgeStatus.FREE -> Color.White.copy(alpha = 0.08f)
+    }
+    val badgeBorder = when (status) {
+        MembershipBadgeStatus.FOUNDER -> FounderGoldPrimary.copy(alpha = 0.7f)
+        MembershipBadgeStatus.ACTIVE -> NovaRedGlow.copy(alpha = 0.65f)
+        MembershipBadgeStatus.EXPIRED -> Color(0x66FF9F43)
+        MembershipBadgeStatus.FREE -> Color.White.copy(alpha = 0.14f)
+    }
+    val badgeTextColor = when (status) {
+        MembershipBadgeStatus.FOUNDER -> FounderGoldGlow
+        MembershipBadgeStatus.ACTIVE -> Color.White
+        MembershipBadgeStatus.EXPIRED -> Color(0xFFFFC178)
+        MembershipBadgeStatus.FREE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val subtitle = when (status) {
+        MembershipBadgeStatus.FOUNDER -> "Permanent Studio PRO access"
+        MembershipBadgeStatus.ACTIVE -> "All Studio PRO audio unlocked"
+        MembershipBadgeStatus.EXPIRED -> "Renew to restore Studio PRO"
+        MembershipBadgeStatus.FREE -> "Unlock EQ, Crossfade & Spatial"
+    }
+
+    val cardShape = RoundedCornerShape(18.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .scale(if (isPressed) 0.98f else 1f)
+            .clip(cardShape)
+            .background(
+                Brush.linearGradient(
+                    colors = if (isActive) {
+                        listOf(
+                            accentColor.copy(alpha = 0.22f),
+                            Color(0xFF191418),
+                            Color(0xFF121216)
+                        )
+                    } else {
+                        listOf(
+                            NovaRedPrimary.copy(alpha = 0.12f),
+                            Color(0xFF161418),
+                            Color(0xFF111115)
+                        )
+                    }
+                )
+            )
+            .border(
+                width = if (isActive) 1.dp else 0.8.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        accentGlow.copy(alpha = if (isActive) 0.55f else 0.30f),
+                        Color.White.copy(alpha = 0.08f)
+                    )
+                ),
+                shape = cardShape
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 13.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(accentColor.copy(alpha = 0.20f))
+                .border(0.7.dp, accentGlow.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = accentGlow,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text(
+                    text = if (isFounder) "FOUNDER PRO" else "Studio PRO",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .border(0.6.dp, badgeBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                ) {
+                    Text(
+                        text = status.label,
+                        style = NovaMonoTelemetry.copy(
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = badgeTextColor
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.55f),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun DrawerSectionLabel(title: String) {
     Text(
         text = title,
         style = NovaMonoTelemetry.copy(
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.9.sp
+            letterSpacing = 1.05.sp
         ),
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 3.dp)
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+        modifier = Modifier.padding(start = 20.dp, end = 18.dp, top = 8.dp, bottom = 4.dp)
     )
 }
 
 @Composable
-private fun MenuSectionDivider() {
+private fun DrawerSectionDivider(verticalPadding: Dp = 4.dp) {
     HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = verticalPadding),
         thickness = 0.6.dp,
-        color = Color.White.copy(alpha = 0.09f)
+        color = Color.White.copy(alpha = 0.08f)
     )
 }
 
 @Composable
-private fun MenuActionRow(
+private fun DrawerActionRow(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     labelColor: Color? = null,
     iconTint: Color? = null,
-    trailingBadge: String? = null,
-    trailingBadgeAccent: Boolean = false,
+    iconContainerColor: Color = Color.White.copy(alpha = 0.05f),
     showUpdateDot: Boolean = false,
     showChevron: Boolean = true
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val resolvedBg = if (isPressed) {
-        Color.White.copy(alpha = 0.09f)
-    } else {
-        Color.Transparent
-    }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(resolvedBg)
+            .padding(horizontal = 10.dp, vertical = 1.5.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isPressed) Color.White.copy(alpha = 0.08f) else Color.Transparent)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp, vertical = 9.5.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-            modifier = Modifier.size(19.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconContainerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.5.sp
+            ),
             color = labelColor ?: MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -647,29 +1077,12 @@ private fun MenuActionRow(
                     .background(NovaRedGlow)
             )
         }
-        if (trailingBadge != null) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(
-                        if (trailingBadgeAccent) NovaRedPrimary.copy(alpha = 0.24f)
-                        else Color.White.copy(alpha = 0.08f)
-                    )
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = trailingBadge,
-                    style = NovaMonoTelemetry.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
-                    color = if (trailingBadgeAccent) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
         if (showChevron) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(16.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                modifier = Modifier.size(17.dp)
             )
         }
     }
