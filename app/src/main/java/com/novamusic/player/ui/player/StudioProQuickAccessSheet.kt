@@ -94,6 +94,7 @@ import com.novamusic.player.data.model.PlaybackMode
 import com.novamusic.player.data.model.RepeatModeOption
 import com.novamusic.player.data.model.SmartSilenceScope
 import com.novamusic.player.data.model.SmartSilenceSensitivity
+import com.novamusic.player.data.youtube.isYouTubeTrack
 import com.novamusic.player.premium.PremiumAccessState
 import com.novamusic.player.ui.components.LiquidGlassSheet
 import com.novamusic.player.ui.components.LiquidGlassSurface
