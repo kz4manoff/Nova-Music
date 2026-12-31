@@ -23,18 +23,40 @@ function jsonResponse(
   });
 }
 
+function adminErrorMessage(code: string): string {
+  switch (code) {
+    case "ADMIN_AUTH_NOT_CONFIGURED":
+    case "BACKEND_NOT_CONFIGURED":
+      return "Admin authentication or Firebase credentials are not configured on the server.";
+    case "MISSING_ADMIN_AUTH":
+    case "EMPTY_ADMIN_AUTH":
+    case "INVALID_ADMIN_AUTH":
+    case "INVALID_ID_TOKEN":
+    case "INVALID_ADMIN_ACCOUNT":
+      return "Invalid or expired admin credentials.";
+    case "FORBIDDEN_NOT_ADMIN":
+      return "Your account is not authorized to manage gift codes.";
+    default:
+      return "Gift code admin service is temporarily unavailable.";
+  }
+}
+
 /**
  * Cloudflare Pages Function: /api/admin/codes
  * Strictly admin-authenticated gift code management:
  * - GET   -> list gift codes metadata (hashed IDs + masked hints; never leaks user PII)
  * - POST  -> create a new gift code (configurable duration, expiration, single-use or max uses)
- * - PATCH -> enable/disable an existing gift code
+ * - PATCH -> enable/disable (revoke/restore) an existing gift code
  */
 export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>): Promise<Response> {
   const { request, env } = context;
 
   if (request.method !== "GET" && request.method !== "POST" && request.method !== "PATCH") {
-    return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405, { Allow: "GET, POST, PATCH" });
+    return jsonResponse(
+      { ok: false, error: "METHOD_NOT_ALLOWED", message: "Method not allowed." },
+      405,
+      { Allow: "GET, POST, PATCH" },
+    );
   }
 
   const auth = await authorizeAdminRequest({
@@ -42,7 +64,10 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
     env,
   });
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status);
+    return jsonResponse(
+      { ok: false, error: auth.error, message: adminErrorMessage(auth.error) },
+      auth.status,
+    );
   }
 
   try {
@@ -58,11 +83,17 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
 
     const contentType = request.headers.get("content-type") ?? "";
     if (!contentType.toLowerCase().includes("application/json")) {
-      return jsonResponse({ ok: false, error: "INVALID_CONTENT_TYPE" }, 415);
+      return jsonResponse(
+        { ok: false, error: "INVALID_CONTENT_TYPE", message: "Request must use application/json." },
+        415,
+      );
     }
     const payload = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!payload || typeof payload !== "object") {
-      return jsonResponse({ ok: false, error: "INVALID_REQUEST_BODY" }, 400);
+      return jsonResponse(
+        { ok: false, error: "INVALID_REQUEST_BODY", message: "Invalid request payload." },
+        400,
+      );
     }
 
     if (request.method === "POST") {
@@ -82,17 +113,23 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
       return jsonResponse(outcome.body, outcome.httpStatus);
     }
 
-    // PATCH: enable/disable gift code
+    // PATCH: enable/revoke gift code
     const target = typeof payload.codeHash === "string"
       ? payload.codeHash
       : typeof payload.code === "string"
         ? payload.code
         : "";
     if (!target.trim()) {
-      return jsonResponse({ ok: false, error: "MISSING_CODE_IDENTIFIER" }, 400);
+      return jsonResponse(
+        { ok: false, error: "MISSING_CODE_IDENTIFIER", message: "Missing gift code identifier." },
+        400,
+      );
     }
     if (typeof payload.active !== "boolean") {
-      return jsonResponse({ ok: false, error: "INVALID_ACTIVE_FLAG" }, 400);
+      return jsonResponse(
+        { ok: false, error: "INVALID_ACTIVE_FLAG", message: "Active flag must be a boolean." },
+        400,
+      );
     }
     const outcome = await setGiftCodeActiveAdmin({
       actorId: auth.identity.actorId,
@@ -104,11 +141,20 @@ export async function onRequest(context: PagesFunctionContext<PayPalWebhookEnv>)
   } catch (err) {
     if (err instanceof FirestoreApiError) {
       if (err.status === 500) {
-        return jsonResponse({ ok: false, error: "BACKEND_NOT_CONFIGURED", code: err.code }, 500);
+        return jsonResponse(
+          { ok: false, error: "BACKEND_NOT_CONFIGURED", code: err.code, message: adminErrorMessage("BACKEND_NOT_CONFIGURED") },
+          500,
+        );
       }
-      return jsonResponse({ ok: false, error: "ADMIN_CODES_SERVER_UNAVAILABLE" }, 503);
+      return jsonResponse(
+        { ok: false, error: "ADMIN_CODES_SERVER_UNAVAILABLE", message: adminErrorMessage("ADMIN_CODES_SERVER_UNAVAILABLE") },
+        503,
+      );
     }
     console.error("Admin codes endpoint error:", err instanceof Error ? err.message : "unknown");
-    return jsonResponse({ ok: false, error: "INTERNAL_ERROR" }, 500);
+    return jsonResponse(
+      { ok: false, error: "INTERNAL_ERROR", message: adminErrorMessage("INTERNAL_ERROR") },
+      500,
+    );
   }
 }

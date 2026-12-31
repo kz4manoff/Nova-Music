@@ -42,26 +42,14 @@ class RewardsRepository(context: Context) {
     val rewardsState: StateFlow<RewardsUiState> = _rewardsState.asStateFlow()
 
     /**
-     * Resolves the backend origin from BuildConfig.PREMIUM_VERIFY_URL if configured over HTTPS,
-     * otherwise defaults to the official NOVA MUSIC Cloudflare Pages backend.
+     * Resolves the official Cloudflare Pages rewards backend origin.
+     *
+     * IMPORTANT: `BuildConfig.PREMIUM_VERIFY_URL` may point to a separate Firebase Cloud Functions
+     * host (for Google Play Billing `verifyPlayPurchase`) which does NOT expose `/api/rewards/*`.
+     * Only reuse its origin when it is the official NOVA Pages backend; otherwise always route
+     * rewards and gift-code requests to `NovaRewardsConfig.OFFICIAL_WEBSITE_URL`.
      */
-    private fun resolveApiBaseUrl(): String {
-        val rawVerifyUrl = BuildConfig.PREMIUM_VERIFY_URL.trim()
-        if (rawVerifyUrl.startsWith("https://", ignoreCase = true)) {
-            val origin = runCatching {
-                val uri = URI(rawVerifyUrl)
-                val host = uri.host
-                if (!host.isNullOrBlank()) {
-                    val portSuffix = if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
-                    "https://$host$portSuffix"
-                } else {
-                    null
-                }
-            }.getOrNull()
-            if (!origin.isNullOrBlank()) return origin
-        }
-        return NovaRewardsConfig.OFFICIAL_WEBSITE_URL
-    }
+    private fun resolveApiBaseUrl(): String = resolveRewardsBaseUrl(BuildConfig.PREMIUM_VERIFY_URL)
 
     /**
      * Extracts and stores a referral code from an incoming invitation URI (either
@@ -246,9 +234,9 @@ class RewardsRepository(context: Context) {
         rawCode: String,
         firebaseAuthProvider: () -> FirebaseAuth?
     ): RedeemGiftCodeResult {
-        val cleaned = rawCode.trim().uppercase().replace(" ", "")
-        if (cleaned.length < 6) {
-            val msg = "Please enter a valid gift code."
+        val cleaned = normalizeGiftCode(rawCode)
+        if (cleaned.length !in 6..40 || !GIFT_CODE_REGEX.matches(cleaned)) {
+            val msg = "Please enter a valid gift code (6–40 letters, numbers, or hyphens)."
             _rewardsState.value = _rewardsState.value.copy(
                 redeem = _rewardsState.value.redeem.copy(
                     isSubmitting = false,
@@ -256,10 +244,10 @@ class RewardsRepository(context: Context) {
                     errorMessage = msg
                 )
             )
-            return RedeemGiftCodeResult(ok = false, message = msg)
+            return RedeemGiftCodeResult(ok = false, message = msg, errorCode = "INVALID_GIFT_CODE")
         }
 
-        val token = fetchIdToken(signedInUid, firebaseAuthProvider) ?: run {
+        val initialToken = fetchIdToken(signedInUid, firebaseAuthProvider, forceRefresh = false) ?: run {
             val msg = "Sign in with Google to redeem a gift code."
             _rewardsState.value = _rewardsState.value.copy(
                 redeem = _rewardsState.value.redeem.copy(
@@ -268,7 +256,7 @@ class RewardsRepository(context: Context) {
                     errorMessage = msg
                 )
             )
-            return RedeemGiftCodeResult(ok = false, message = msg)
+            return RedeemGiftCodeResult(ok = false, message = msg, errorCode = "MISSING_AUTH_TOKEN")
         }
 
         _rewardsState.value = _rewardsState.value.copy(
@@ -279,12 +267,26 @@ class RewardsRepository(context: Context) {
             )
         )
 
-        val response = requestJson(
+        var response = requestJson(
             method = "POST",
             path = "/api/rewards/redeem",
-            idToken = token,
+            idToken = initialToken,
             body = JSONObject().put("code", cleaned)
         )
+
+        // Automatically refresh a stale cached Firebase ID token once on HTTP 401.
+        if (response?.statusCode == 401) {
+            val refreshedToken = fetchIdToken(signedInUid, firebaseAuthProvider, forceRefresh = true)
+            if (!refreshedToken.isNullOrBlank()) {
+                response = requestJson(
+                    method = "POST",
+                    path = "/api/rewards/redeem",
+                    idToken = refreshedToken,
+                    body = JSONObject().put("code", cleaned)
+                )
+            }
+        }
+
         if (response == null) {
             val msg = "Could not reach the rewards server. Check your internet connection and try again."
             _rewardsState.value = _rewardsState.value.copy(
@@ -294,15 +296,16 @@ class RewardsRepository(context: Context) {
                     errorMessage = msg
                 )
             )
-            return RedeemGiftCodeResult(ok = false, message = msg)
+            return RedeemGiftCodeResult(ok = false, message = msg, errorCode = "NETWORK_ERROR")
         }
 
         val json = response.json
         val ok = response.statusCode == 200 && json?.optBoolean("ok", false) == true
-        val message = json?.optString("message")?.takeIf { it.isNotBlank() }
-            ?: if (ok) "Gift code redeemed!" else "This gift code could not be redeemed."
+        val errorCode = json?.optString("error")?.takeIf { it.isNotBlank() }
+        val serverMessage = json?.optString("message")?.takeIf { it.isNotBlank() }
 
         if (ok) {
+            val message = serverMessage ?: "Gift code redeemed!"
             val durationMs = json.optPositiveLong("durationMs")
             val expiresAtMs = json.optPositiveLong("expiresAtEpochMs")
             val updatedEntitlement = parseEntitlementFromJson(signedInUid, json.optJSONObject("entitlement"))
@@ -323,10 +326,16 @@ class RewardsRepository(context: Context) {
                 message = message,
                 durationMs = durationMs,
                 expiresAtEpochMs = expiresAtMs,
-                entitlement = updatedEntitlement
+                entitlement = updatedEntitlement,
+                errorCode = null
             )
         }
 
+        val message = mapRedeemErrorMessage(
+            statusCode = response.statusCode,
+            errorCode = errorCode,
+            serverMessage = serverMessage
+        )
         _rewardsState.value = _rewardsState.value.copy(
             redeem = _rewardsState.value.redeem.copy(
                 isSubmitting = false,
@@ -334,16 +343,17 @@ class RewardsRepository(context: Context) {
                 errorMessage = message
             )
         )
-        return RedeemGiftCodeResult(ok = false, message = message)
+        return RedeemGiftCodeResult(ok = false, message = message, errorCode = errorCode)
     }
 
     private suspend fun fetchIdToken(
         signedInUid: String,
-        firebaseAuthProvider: () -> FirebaseAuth?
+        firebaseAuthProvider: () -> FirebaseAuth?,
+        forceRefresh: Boolean = false
     ): String? {
         val user = firebaseAuthProvider()?.currentUser ?: return null
         if (user.uid != signedInUid) return null
-        return runCatching { user.getIdToken(false).await().token }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { user.getIdToken(forceRefresh).await().token }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     private suspend fun requestJson(
@@ -420,13 +430,81 @@ class RewardsRepository(context: Context) {
         val message: String,
         val durationMs: Long? = null,
         val expiresAtEpochMs: Long? = null,
-        val entitlement: SubscriptionEntitlement? = null
+        val entitlement: SubscriptionEntitlement? = null,
+        val errorCode: String? = null
     )
 
     companion object {
         private const val TAG = "NovaRewardsRepo"
         private const val PREFS_NAME = "nova_rewards_handoff"
         private const val KEY_PENDING_REFERRAL_CODE = "pending_referral_code"
+        private val INVISIBLE_CHARS_REGEX = Regex("[\\u200B-\\u200D\\uFEFF\\u00A0]")
+        private val UNICODE_DASH_REGEX = Regex("[\\u2010-\\u2015\\u2212]")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val GIFT_CODE_REGEX = Regex("^[A-Z0-9-]+$")
+
+        fun resolveRewardsBaseUrl(premiumVerifyUrl: String): String {
+            val raw = premiumVerifyUrl.trim()
+            if (raw.startsWith("https://", ignoreCase = true)) {
+                val originAndHost = runCatching {
+                    val uri = URI(raw)
+                    val host = uri.host?.lowercase().orEmpty()
+                    val isOfficialPagesBackend = host == "nova-website-1tg.pages.dev" ||
+                        host.endsWith(".nova-website-1tg.pages.dev")
+                    if (isOfficialPagesBackend) {
+                        val portSuffix = if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
+                        "https://$host$portSuffix"
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+                if (!originAndHost.isNullOrBlank()) return originAndHost
+            }
+            return NovaRewardsConfig.OFFICIAL_WEBSITE_URL
+        }
+
+        fun normalizeGiftCode(rawCode: String): String =
+            rawCode
+                .replace(INVISIBLE_CHARS_REGEX, "")
+                .replace(UNICODE_DASH_REGEX, "-")
+                .trim()
+                .uppercase()
+                .replace(WHITESPACE_REGEX, "")
+
+        fun mapRedeemErrorMessage(
+            statusCode: Int,
+            errorCode: String?,
+            serverMessage: String?
+        ): String {
+            if (!serverMessage.isNullOrBlank()) return serverMessage
+            return when (errorCode?.uppercase()) {
+                "GIFT_CODE_NOT_FOUND" -> "Gift code not found. Please check the code and try again."
+                "GIFT_CODE_EXPIRED" -> "This gift code has expired."
+                "GIFT_CODE_REVOKED", "GIFT_CODE_DISABLED" ->
+                    "This gift code has been revoked and can no longer be redeemed."
+                "GIFT_CODE_ALREADY_USED" -> "This gift code has already been used."
+                "GIFT_CODE_EXHAUSTED" -> "This gift code has reached its redemption limit."
+                "CODE_ALREADY_REDEEMED_BY_USER" -> "You have already redeemed this gift code."
+                "INVALID_GIFT_CODE", "INVALID_GIFT_CODE_FORMAT" -> "Please enter a valid gift code."
+                "INVALID_GIFT_CODE_CONFIG" -> "This gift code has an invalid duration configuration."
+                "GIFT_CODE_CONTENTION" -> "Busy right now — please try redeeming this code again."
+                "MISSING_AUTH_TOKEN", "EMPTY_AUTH_TOKEN" -> "Please sign in with Google to redeem a gift code."
+                "INVALID_ID_TOKEN", "INVALID_USER_ACCOUNT" ->
+                    "Your sign-in session expired. Please sign in again and try again."
+                "AUTH_NOT_CONFIGURED", "BACKEND_NOT_CONFIGURED" ->
+                    "Gift code verification is temporarily unavailable on the server."
+                "AUTH_VERIFICATION_UNAVAILABLE", "REWARDS_SERVER_UNAVAILABLE" ->
+                    "Rewards server is temporarily unavailable. Please try again in a moment."
+                else -> when (statusCode) {
+                    401 -> "Your sign-in session expired. Please sign in again and try again."
+                    404 -> "Gift code service or code was not found (HTTP 404). Please try again later."
+                    409 -> "This gift code has already been redeemed."
+                    500, 502, 503, 504 ->
+                        "Rewards server returned an error (HTTP $statusCode). Please try again shortly."
+                    else -> "Could not redeem gift code (HTTP $statusCode)."
+                }
+            }
+        }
 
         fun extractReferralCode(uri: Uri): String? {
             val scheme = uri.scheme?.lowercase().orEmpty()

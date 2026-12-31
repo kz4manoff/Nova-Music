@@ -62,7 +62,17 @@ export interface GiftCodeSummary {
   maxUses: number;
   usedCount: number;
   active: boolean;
+  status?: 'active' | 'revoked' | 'expired' | 'exhausted';
   createdAtEpochMs: number;
+}
+
+export function normalizeGiftCodeInput(raw: string): string {
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
 }
 
 const PENDING_REF_KEY = 'nova_pending_referral_code';
@@ -147,14 +157,14 @@ export const rewardsApi = {
     ),
 
   redeemCode: (token: string, code: string) =>
-    apiFetch<{ ok: boolean; redeemed?: boolean; message?: string; error?: string; durationMs?: number }>(
+    apiFetch<{ ok: boolean; redeemed?: boolean; message?: string; error?: string; durationMs?: number; expiresAtEpochMs?: number }>(
       '/api/rewards/redeem',
       token,
-      { method: 'POST', body: JSON.stringify({ code }) }
+      { method: 'POST', body: JSON.stringify({ code: normalizeGiftCodeInput(code) }) }
     ),
 
   listAdminCodes: (token: string) =>
-    apiFetch<{ ok: boolean; codes?: GiftCodeSummary[]; error?: string }>(
+    apiFetch<{ ok: boolean; codes?: GiftCodeSummary[]; error?: string; message?: string }>(
       '/api/admin/codes',
       token,
       { method: 'GET' }
@@ -172,14 +182,20 @@ export const rewardsApi = {
       maxUses?: number;
     }
   ) =>
-    apiFetch<{ ok: boolean; code?: string; codeHint?: string; error?: string }>(
+    apiFetch<{ ok: boolean; code?: string; codeHint?: string; error?: string; message?: string }>(
       '/api/admin/codes',
       token,
-      { method: 'POST', body: JSON.stringify(payload) }
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...payload,
+          ...(payload.code ? { code: normalizeGiftCodeInput(payload.code) } : {}),
+        }),
+      }
     ),
 
   setAdminCodeActive: (token: string, codeHash: string, active: boolean) =>
-    apiFetch<{ ok: boolean; error?: string }>(
+    apiFetch<{ ok: boolean; status?: string; error?: string; message?: string }>(
       '/api/admin/codes',
       token,
       { method: 'PATCH', body: JSON.stringify({ codeHash, active }) }

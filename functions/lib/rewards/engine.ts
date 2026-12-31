@@ -126,10 +126,41 @@ export function normalizeReferralCode(raw: unknown): string | null {
 
 export function normalizeGiftCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  const cleaned = raw
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, "")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "");
   if (cleaned.length < 6 || cleaned.length > 40) return null;
   if (!/^[A-Z0-9-]+$/.test(cleaned)) return null;
   return cleaned;
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function isGiftCodeRevoked(data: Record<string, unknown>): boolean {
+  if (data.active === false) return true;
+  if (data.revoked === true) return true;
+  const status = typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+  return status === "revoked" || status === "disabled" || status === "inactive";
+}
+
+function computeGiftCodeStatus(data: Record<string, unknown>, nowEpochMs: number): "active" | "revoked" | "expired" | "exhausted" {
+  if (isGiftCodeRevoked(data)) return "revoked";
+  const expiresAt = asPositiveNumber(data.expiresAtEpochMs);
+  if (expiresAt !== null && nowEpochMs >= expiresAt) return "expired";
+  const maxUses = asPositiveNumber(data.maxUses) ?? 1;
+  const usedCount = typeof data.usedCount === "number" && Number.isFinite(data.usedCount) ? data.usedCount : 0;
+  if (usedCount >= maxUses) return "exhausted";
+  return "active";
 }
 
 function maskGiftCode(code: string): string {
@@ -1121,8 +1152,8 @@ export async function createGiftCodeAdmin(params: {
     };
   }
 
-  const hours = typeof input.durationHours === "number" && Number.isFinite(input.durationHours) ? input.durationHours : undefined;
-  const days = typeof input.durationDays === "number" && Number.isFinite(input.durationDays) ? input.durationDays : undefined;
+  const hours = toFiniteNumber(input.durationHours);
+  const days = toFiniteNumber(input.durationDays);
   const durationMs = hours !== undefined
     ? Math.round(hours * 60 * 60 * 1000)
     : days !== undefined
@@ -1141,18 +1172,26 @@ export async function createGiftCodeAdmin(params: {
   }
 
   let expiresAtEpochMs: number | null = null;
-  if (input.expiresAtEpochMs !== undefined && input.expiresAtEpochMs !== null) {
-    if (typeof input.expiresAtEpochMs !== "number" || !Number.isFinite(input.expiresAtEpochMs) || input.expiresAtEpochMs <= nowEpochMs) {
+  if (input.expiresAtEpochMs !== undefined && input.expiresAtEpochMs !== null && input.expiresAtEpochMs !== "") {
+    const parsedExp = toFiniteNumber(input.expiresAtEpochMs);
+    if (parsedExp === undefined || parsedExp <= nowEpochMs) {
       return {
         httpStatus: 400,
-        body: { ok: false, error: "EXPIRATION_MUST_BE_IN_FUTURE" },
+        body: {
+          ok: false,
+          error: "EXPIRATION_MUST_BE_IN_FUTURE",
+          message: "Gift code expiration date must be in the future.",
+        },
       };
     }
-    expiresAtEpochMs = Math.trunc(input.expiresAtEpochMs);
+    expiresAtEpochMs = Math.trunc(parsedExp);
   }
 
-  const singleUse = input.singleUse !== false && (input.maxUses === undefined || input.maxUses === 1);
-  const rawMaxUses = typeof input.maxUses === "number" && Number.isFinite(input.maxUses) ? Math.trunc(input.maxUses) : 1;
+  const parsedMaxUses = toFiniteNumber(input.maxUses);
+  const rawMaxUses = parsedMaxUses !== undefined ? Math.trunc(parsedMaxUses) : 1;
+  const singleUse = input.singleUse === false
+    ? rawMaxUses <= 1
+    : parsedMaxUses === undefined || rawMaxUses <= 1;
   const maxUses = singleUse ? 1 : Math.max(1, Math.min(100_000, rawMaxUses));
   const label = typeof input.label === "string" && input.label.trim()
     ? input.label.trim().slice(0, 80)
@@ -1169,15 +1208,21 @@ export async function createGiftCodeAdmin(params: {
     maxUses,
     usedCount: 0,
     active: true,
+    status: "active",
     createdBy: actorId,
     createdAtEpochMs: nowEpochMs,
     updatedAtEpochMs: nowEpochMs,
+    revokedAtEpochMs: null,
   });
 
   if (!created) {
     return {
       httpStatus: 409,
-      body: { ok: false, error: "GIFT_CODE_ALREADY_EXISTS" },
+      body: {
+        ok: false,
+        error: "GIFT_CODE_ALREADY_EXISTS",
+        message: "A gift code with this value already exists.",
+      },
     };
   }
 
@@ -1206,6 +1251,7 @@ export async function createGiftCodeAdmin(params: {
       maxUses,
       usedCount: 0,
       active: true,
+      status: "active",
       createdAtEpochMs: nowEpochMs,
     },
   };
@@ -1214,8 +1260,10 @@ export async function createGiftCodeAdmin(params: {
 export async function listGiftCodesAdmin(params: {
   db: FirestoreClient;
   limit?: number;
+  nowEpochMs?: number;
 }): Promise<RewardOutcome> {
   const { db } = params;
+  const nowEpochMs = params.nowEpochMs ?? Date.now();
   if (!db.listDocuments) {
     return { httpStatus: 200, body: { ok: true, codes: [] } };
   }
@@ -1230,7 +1278,8 @@ export async function listGiftCodesAdmin(params: {
       singleUse: data.singleUse === true,
       maxUses: asPositiveNumber(data.maxUses) ?? 1,
       usedCount: typeof data.usedCount === "number" ? data.usedCount : 0,
-      active: data.active !== false,
+      active: !isGiftCodeRevoked(data),
+      status: computeGiftCodeStatus(data, nowEpochMs),
       createdAtEpochMs: asPositiveNumber(data.createdAtEpochMs) ?? 0,
     }))
     .sort((a, b) => b.createdAtEpochMs - a.createdAtEpochMs);
@@ -1252,23 +1301,30 @@ export async function setGiftCodeActiveAdmin(params: {
 
   const existing = await db.getDocument(redeemCodePath(codeHash));
   if (!existing) {
-    return { httpStatus: 404, body: { ok: false, error: "GIFT_CODE_NOT_FOUND" } };
+    return {
+      httpStatus: 404,
+      body: { ok: false, error: "GIFT_CODE_NOT_FOUND", message: "Gift code not found." },
+    };
   }
+  const nextStatus = active ? "active" : "revoked";
   await db.setDocument(redeemCodePath(codeHash), {
     ...existing,
     active,
+    status: nextStatus,
+    revoked: !active,
+    revokedAtEpochMs: active ? null : nowEpochMs,
     updatedAtEpochMs: nowEpochMs,
     updatedBy: actorId,
   });
   await appendAuditLog(db, {
-    action: active ? "gift_code_enabled" : "gift_code_disabled",
+    action: active ? "gift_code_enabled" : "gift_code_revoked",
     actorId,
     source: "gift_code",
-    status: active ? "active" : "disabled",
+    status: nextStatus,
     detail: `hash=${codeHash.slice(0, 12)}`,
     nowEpochMs,
   });
-  return { httpStatus: 200, body: { ok: true, codeHash, active } };
+  return { httpStatus: 200, body: { ok: true, codeHash, active, status: nextStatus } };
 }
 
 /**
@@ -1287,7 +1343,10 @@ export async function redeemGiftCode(params: {
   const nowEpochMs = params.nowEpochMs ?? Date.now();
 
   if (!isValidFirestoreId(uid)) {
-    return { httpStatus: 400, body: { ok: false, error: "INVALID_FIREBASE_UID" } };
+    return {
+      httpStatus: 400,
+      body: { ok: false, error: "INVALID_FIREBASE_UID", message: "Invalid account session. Please sign in again." },
+    };
   }
   const code = normalizeGiftCode(rawCode);
   if (!code) {
@@ -1314,10 +1373,10 @@ export async function redeemGiftCode(params: {
   }
 
   const initialData = initialDoc.data;
-  if (initialData.active === false) {
+  if (isGiftCodeRevoked(initialData)) {
     return {
       httpStatus: 400,
-      body: { ok: false, error: "GIFT_CODE_DISABLED", message: "This gift code is no longer active." },
+      body: { ok: false, error: "GIFT_CODE_REVOKED", message: "This gift code has been revoked and can no longer be redeemed." },
     };
   }
   const codeExpiresAt = asPositiveNumber(initialData.expiresAtEpochMs);
@@ -1331,15 +1390,22 @@ export async function redeemGiftCode(params: {
   if (durationMs <= 0 || durationMs > MAX_REDEEM_DURATION_MS) {
     return {
       httpStatus: 400,
-      body: { ok: false, error: "INVALID_GIFT_CODE_CONFIG", message: "This gift code cannot be redeemed." },
+      body: { ok: false, error: "INVALID_GIFT_CODE_CONFIG", message: "This gift code has an invalid duration configuration." },
     };
   }
   const maxUses = asPositiveNumber(initialData.maxUses) ?? 1;
   const initialUsed = typeof initialData.usedCount === "number" ? initialData.usedCount : 0;
   if (initialUsed >= maxUses) {
+    const isExhausted = maxUses > 1;
     return {
       httpStatus: 409,
-      body: { ok: false, error: "GIFT_CODE_ALREADY_USED", message: "This gift code has already been used." },
+      body: {
+        ok: false,
+        error: isExhausted ? "GIFT_CODE_EXHAUSTED" : "GIFT_CODE_ALREADY_USED",
+        message: isExhausted
+          ? "This gift code has reached its redemption limit."
+          : "This gift code has already been used.",
+      },
     };
   }
 
@@ -1366,57 +1432,74 @@ export async function redeemGiftCode(params: {
   let finalLabel = typeof initialData.label === "string" ? initialData.label : "Studio PRO Gift Code";
   let finalDurationMs = durationMs;
 
-  for (let attempt = 0; attempt < MAX_CONCURRENT_REDEEM_RETRIES; attempt++) {
-    const snap = attempt === 0
-      ? initialDoc
-      : db.getDocumentWithMeta
-        ? await db.getDocumentWithMeta(codePath)
-        : await db.getDocument(codePath).then((d) => (d ? { data: d, updateTime: null } : null));
+  try {
+    for (let attempt = 0; attempt < MAX_CONCURRENT_REDEEM_RETRIES; attempt++) {
+      const snap = attempt === 0
+        ? initialDoc
+        : db.getDocumentWithMeta
+          ? await db.getDocumentWithMeta(codePath)
+          : await db.getDocument(codePath).then((d) => (d ? { data: d, updateTime: null } : null));
 
-    if (!snap) {
-      await db.deleteDocument(claimPath).catch(() => {});
-      return { httpStatus: 404, body: { ok: false, error: "GIFT_CODE_NOT_FOUND", message: "Gift code not found." } };
-    }
-    if (snap.data.active === false) {
-      await db.deleteDocument(claimPath).catch(() => {});
-      return { httpStatus: 400, body: { ok: false, error: "GIFT_CODE_DISABLED", message: "This gift code is no longer active." } };
-    }
-    const exp = asPositiveNumber(snap.data.expiresAtEpochMs);
-    if (exp !== null && nowEpochMs >= exp) {
-      await db.deleteDocument(claimPath).catch(() => {});
-      return { httpStatus: 400, body: { ok: false, error: "GIFT_CODE_EXPIRED", message: "This gift code has expired." } };
-    }
-    const used = typeof snap.data.usedCount === "number" ? snap.data.usedCount : 0;
-    const limit = asPositiveNumber(snap.data.maxUses) ?? 1;
-    if (used >= limit) {
-      await db.deleteDocument(claimPath).catch(() => {});
-      return {
-        httpStatus: 409,
-        body: { ok: false, error: "GIFT_CODE_ALREADY_USED", message: "This gift code has already been used." },
+      if (!snap) {
+        await db.deleteDocument(claimPath).catch(() => {});
+        return { httpStatus: 404, body: { ok: false, error: "GIFT_CODE_NOT_FOUND", message: "Gift code not found." } };
+      }
+      if (isGiftCodeRevoked(snap.data)) {
+        await db.deleteDocument(claimPath).catch(() => {});
+        return {
+          httpStatus: 400,
+          body: { ok: false, error: "GIFT_CODE_REVOKED", message: "This gift code has been revoked and can no longer be redeemed." },
+        };
+      }
+      const exp = asPositiveNumber(snap.data.expiresAtEpochMs);
+      if (exp !== null && nowEpochMs >= exp) {
+        await db.deleteDocument(claimPath).catch(() => {});
+        return { httpStatus: 400, body: { ok: false, error: "GIFT_CODE_EXPIRED", message: "This gift code has expired." } };
+      }
+      const used = typeof snap.data.usedCount === "number" ? snap.data.usedCount : 0;
+      const limit = asPositiveNumber(snap.data.maxUses) ?? 1;
+      if (used >= limit) {
+        await db.deleteDocument(claimPath).catch(() => {});
+        const isExhausted = limit > 1;
+        return {
+          httpStatus: 409,
+          body: {
+            ok: false,
+            error: isExhausted ? "GIFT_CODE_EXHAUSTED" : "GIFT_CODE_ALREADY_USED",
+            message: isExhausted
+              ? "This gift code has reached its redemption limit."
+              : "This gift code has already been used.",
+          },
+        };
+      }
+
+      finalLabel = typeof snap.data.label === "string" ? snap.data.label : finalLabel;
+      finalDurationMs = asPositiveNumber(snap.data.durationMs) ?? finalDurationMs;
+
+      const updatedData = {
+        ...snap.data,
+        usedCount: used + 1,
+        lastRedeemedAtEpochMs: nowEpochMs,
+        updatedAtEpochMs: nowEpochMs,
       };
-    }
 
-    finalLabel = typeof snap.data.label === "string" ? snap.data.label : finalLabel;
-    finalDurationMs = asPositiveNumber(snap.data.durationMs) ?? finalDurationMs;
-
-    const updatedData = {
-      ...snap.data,
-      usedCount: used + 1,
-      lastRedeemedAtEpochMs: nowEpochMs,
-      updatedAtEpochMs: nowEpochMs,
-    };
-
-    if (db.updateDocumentIfUnchanged) {
-      const ok = await db.updateDocumentIfUnchanged(codePath, updatedData, snap.updateTime);
-      if (ok) {
+      if (db.updateDocumentIfUnchanged) {
+        const ok = await db.updateDocumentIfUnchanged(codePath, updatedData, snap.updateTime);
+        if (ok) {
+          committed = true;
+          break;
+        }
+      } else {
+        await db.setDocument(codePath, updatedData);
         committed = true;
         break;
       }
-    } else {
-      await db.setDocument(codePath, updatedData);
-      committed = true;
-      break;
     }
+  } catch (err) {
+    if (!committed) {
+      await db.deleteDocument(claimPath).catch(() => {});
+    }
+    throw err;
   }
 
   if (!committed) {

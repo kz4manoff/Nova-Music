@@ -408,3 +408,146 @@ test("Scenario 9, 10, 11 & 12: PayPal & rewards coexist, reward expiry never rem
   assert.equal(ent2.entitlement.tier, "PRO");
   assert.equal(ent2.entitlement.source, "welcome_reward");
 });
+
+test("End-to-end gift code flow: normalization, invalid, revoked/restored, exhausted, duplicate, rollback, and auth error messages", async () => {
+  const db = new VersionedInMemoryFirestore();
+  const t0 = Date.parse("2026-12-31T10:00:00Z");
+
+  // 1. Admin creates a custom 2-use gift code using string numeric values (form-style)
+  const created = await createGiftCodeAdmin({
+    actorId: "admin_web_01",
+    input: {
+      rawCode: " nova–winter\u200B-2026 ",
+      label: "Winter Promo",
+      durationDays: "3" as unknown as number,
+      maxUses: "2" as unknown as number,
+      singleUse: false,
+      expiresAtEpochMs: t0 + 7 * 24 * 60 * 60 * 1000,
+    },
+    db,
+    nowEpochMs: t0,
+  });
+  assert.equal(created.httpStatus, 201);
+  assert.equal(created.body.code, "NOVA-WINTER-2026");
+  assert.equal(created.body.maxUses, 2);
+  assert.equal(created.body.status, "active");
+
+  // 2. Invalid code returns 404 GIFT_CODE_NOT_FOUND with descriptive message
+  const invalidRes = await redeemGiftCode({
+    uid: "android_user_01",
+    rawCode: "NOVA-DOES-NOT-EXIST",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0,
+  });
+  assert.equal(invalidRes.httpStatus, 404);
+  assert.equal(invalidRes.body.error, "GIFT_CODE_NOT_FOUND");
+  assert.ok(String(invalidRes.body.message).toLowerCase().includes("not found"));
+
+  // 3. Admin revokes code -> Android redemption returns GIFT_CODE_REVOKED
+  const revokeRes = await setGiftCodeActiveAdmin({
+    actorId: "admin_web_01",
+    codeHashOrRawCode: String(created.body.codeHash),
+    active: false,
+    db,
+    nowEpochMs: t0 + 1_000,
+  });
+  assert.equal(revokeRes.httpStatus, 200);
+  assert.equal(revokeRes.body.status, "revoked");
+
+  const revokedAttempt = await redeemGiftCode({
+    uid: "android_user_01",
+    rawCode: "NOVA-WINTER-2026",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 2_000,
+  });
+  assert.equal(revokedAttempt.httpStatus, 400);
+  assert.equal(revokedAttempt.body.error, "GIFT_CODE_REVOKED");
+  assert.ok(String(revokedAttempt.body.message).toLowerCase().includes("revoked"));
+
+  // 4. Admin restores code -> Android submits mixed-case code with Unicode dash & invisible char
+  await setGiftCodeActiveAdmin({
+    actorId: "admin_web_01",
+    codeHashOrRawCode: String(created.body.codeHash),
+    active: true,
+    db,
+    nowEpochMs: t0 + 3_000,
+  });
+
+  // 5. Simulate transient Firestore failure during updateDocumentIfUnchanged -> pending claim must roll back
+  const origUpdate = db.updateDocumentIfUnchanged.bind(db);
+  db.updateDocumentIfUnchanged = async () => {
+    throw new Error("Simulated transient Firestore write error");
+  };
+  await assert.rejects(
+    () =>
+      redeemGiftCode({
+        uid: "android_user_01",
+        rawCode: "nova—winter\u00A0-2026",
+        env: TEST_ENV,
+        db,
+        nowEpochMs: t0 + 4_000,
+      }),
+    /Simulated transient Firestore write error/,
+  );
+  db.updateDocumentIfUnchanged = origUpdate;
+
+  // 6. User retries immediately after transient failure -> MUST succeed and activate Studio PRO
+  const firstRedeem = await redeemGiftCode({
+    uid: "android_user_01",
+    rawCode: "  nova–winter\u200B-2026  ",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 5_000,
+  });
+  assert.equal(firstRedeem.httpStatus, 200);
+  assert.equal(firstRedeem.body.redeemed, true);
+  assert.equal(firstRedeem.body.durationMs, 3 * 24 * 60 * 60 * 1000);
+  assert.equal(firstRedeem.body.expiresAtEpochMs, t0 + 5_000 + 3 * 24 * 60 * 60 * 1000);
+
+  // Entitlement & status endpoints confirm Studio PRO is active via gift_code
+  const refreshed = await readVerifiedEntitlementForUser({
+    uid: "android_user_01",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 6_000,
+  });
+  assert.equal(refreshed.entitlement.tier, "PRO");
+  assert.equal(refreshed.entitlement.source, "gift_code");
+  assert.equal(refreshed.entitlement.isPro, true);
+
+  // 7. Same user duplicate redemption rejected
+  const dupAttempt = await redeemGiftCode({
+    uid: "android_user_01",
+    rawCode: "NOVA-WINTER-2026",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 7_000,
+  });
+  assert.equal(dupAttempt.httpStatus, 409);
+  assert.equal(dupAttempt.body.error, "CODE_ALREADY_REDEEMED_BY_USER");
+
+  // 8. Second distinct user consumes final slot (2/2)
+  const secondRedeem = await redeemGiftCode({
+    uid: "android_user_02",
+    rawCode: "NOVA-WINTER-2026",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 8_000,
+  });
+  assert.equal(secondRedeem.httpStatus, 200);
+
+  // 9. Third user hits multi-use redemption limit -> GIFT_CODE_EXHAUSTED
+  const thirdRedeem = await redeemGiftCode({
+    uid: "android_user_03",
+    rawCode: "NOVA-WINTER-2026",
+    env: TEST_ENV,
+    db,
+    nowEpochMs: t0 + 9_000,
+  });
+  assert.equal(thirdRedeem.httpStatus, 409);
+  assert.equal(thirdRedeem.body.error, "GIFT_CODE_EXHAUSTED");
+  assert.ok(String(thirdRedeem.body.message).toLowerCase().includes("limit"));
+});
+

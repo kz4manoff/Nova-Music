@@ -19,6 +19,7 @@ import {
   formatRemainingMs,
   getPendingReferralCode,
   GiftCodeSummary,
+  normalizeGiftCodeInput,
   OFFICIAL_PRO_URL,
   rewardsApi,
   RewardsStatusResponse,
@@ -47,6 +48,7 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
   const [adminToken, setAdminToken] = useState('');
   const [adminCodes, setAdminCodes] = useState<GiftCodeSummary[]>([]);
   const [newCodeLabel, setNewCodeLabel] = useState('Community Gift');
+  const [newCustomCode, setNewCustomCode] = useState('');
   const [newCodeDays, setNewCodeDays] = useState('7');
   const [newCodeMaxUses, setNewCodeMaxUses] = useState('1');
   const [newCodeExpiryDays, setNewCodeExpiryDays] = useState('30');
@@ -124,18 +126,19 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
 
   const handleRedeemCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authToken.trim() || giftCode.trim().length < 6) return;
+    const cleaned = normalizeGiftCodeInput(giftCode);
+    if (!authToken.trim() || cleaned.length < 6) return;
     setLoading(true);
     setError(null);
     setMessage(null);
     try {
-      const res = await rewardsApi.redeemCode(authToken.trim(), giftCode.trim());
+      const res = await rewardsApi.redeemCode(authToken.trim(), cleaned);
       if (res.status === 200 && res.data?.ok) {
         setMessage(res.data.message ?? 'Gift code redeemed!');
         setGiftCode('');
         await loadAccountStatus(authToken.trim());
       } else {
-        setError(res.data?.message ?? res.data?.error ?? 'Gift code could not be redeemed.');
+        setError(res.data?.message ?? res.data?.error ?? `Gift code could not be redeemed (HTTP ${res.status}).`);
       }
     } finally {
       setLoading(false);
@@ -157,7 +160,7 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
     if (res.status === 200 && res.data?.ok) {
       setAdminCodes(res.data.codes ?? []);
     } else {
-      setError('Admin authorization failed.');
+      setError(res.data?.message ?? res.data?.error ?? `Admin authorization failed (HTTP ${res.status}).`);
     }
   };
 
@@ -165,15 +168,18 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
     e.preventDefault();
     if (!adminToken.trim()) return;
     setError(null);
+    setMessage(null);
     setCreatedCode(null);
     const durationDays = Math.max(1, Math.min(365, Number(newCodeDays) || 7));
     const maxUses = Math.max(1, Math.min(100_000, Number(newCodeMaxUses) || 1));
     const expDays = Number(newCodeExpiryDays);
     const expiresAtEpochMs =
-      Number.isFinite(expDays) && expDays > 0
+      newCodeExpiryDays.trim() !== '' && Number.isFinite(expDays) && expDays > 0
         ? Date.now() + expDays * 24 * 60 * 60 * 1000
         : null;
+    const customCode = normalizeGiftCodeInput(newCustomCode);
     const res = await rewardsApi.createAdminCode(adminToken.trim(), {
+      ...(customCode ? { code: customCode } : {}),
       label: newCodeLabel.trim() || 'Studio PRO Gift Code',
       durationDays,
       maxUses,
@@ -182,9 +188,23 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
     });
     if (res.status === 201 && res.data?.ok && res.data.code) {
       setCreatedCode(res.data.code);
+      setNewCustomCode('');
       await handleLoadAdminCodes();
     } else {
-      setError(res.data?.error ?? 'Could not create gift code.');
+      setError(res.data?.message ?? res.data?.error ?? `Could not create gift code (HTTP ${res.status}).`);
+    }
+  };
+
+  const handleToggleAdminCode = async (item: GiftCodeSummary) => {
+    if (!adminToken.trim()) return;
+    setError(null);
+    setMessage(null);
+    const res = await rewardsApi.setAdminCodeActive(adminToken.trim(), item.codeHash, !item.active);
+    if (res.status === 200 && res.data?.ok) {
+      setMessage(item.active ? `Gift code ${item.codeHint} revoked.` : `Gift code ${item.codeHint} restored.`);
+      await handleLoadAdminCodes();
+    } else {
+      setError(res.data?.message ?? res.data?.error ?? `Could not update gift code (HTTP ${res.status}).`);
     }
   };
 
@@ -451,7 +471,14 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleCreateAdminCode(e)} className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+            <form onSubmit={(e) => void handleCreateAdminCode(e)} className="grid grid-cols-1 gap-2 sm:grid-cols-6">
+              <input
+                type="text"
+                value={newCustomCode}
+                onChange={(e) => setNewCustomCode(e.target.value.toUpperCase())}
+                placeholder="Custom code (optional)"
+                className="sm:col-span-2 rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500"
+              />
               <input
                 type="text"
                 value={newCodeLabel}
@@ -466,6 +493,7 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
                 value={newCodeDays}
                 onChange={(e) => setNewCodeDays(e.target.value)}
                 placeholder="PRO days"
+                title="PRO duration in days"
                 className="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
               />
               <input
@@ -475,14 +503,25 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
                 value={newCodeMaxUses}
                 onChange={(e) => setNewCodeMaxUses(e.target.value)}
                 placeholder="Max uses"
+                title="Maximum redemptions"
                 className="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="number"
+                min={0}
+                max={365}
+                value={newCodeExpiryDays}
+                onChange={(e) => setNewCodeExpiryDays(e.target.value)}
+                placeholder="Expires in days (0 = never)"
+                title="Days until code expires (0 = no expiration)"
+                className="sm:col-span-3 rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
               />
               <button
                 type="submit"
-                className="rounded-xl px-4 py-2 text-xs font-semibold text-white"
+                className="sm:col-span-3 rounded-xl px-4 py-2 text-xs font-semibold text-white"
                 style={{ backgroundColor: accentHex }}
               >
-                Generate Code
+                {newCustomCode.trim() ? 'Create Custom Code' : 'Generate Code'}
               </button>
             </form>
 
@@ -494,17 +533,44 @@ export function ProRewardsView({ accentHex, accent, onBack }: ProRewardsViewProp
 
             {adminCodes.length > 0 && (
               <div className="divide-y divide-white/10 rounded-xl border border-white/10">
-                {adminCodes.map((item) => (
-                  <div key={item.codeHash} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <div>
-                      <span className="font-mono font-semibold text-white">{item.codeHint}</span>
-                      <span className="ml-2 text-slate-400">{item.label}</span>
+                {adminCodes.map((item) => {
+                  const statusLabel = item.status === 'revoked' || !item.active
+                    ? 'Revoked'
+                    : item.status === 'expired'
+                      ? 'Expired'
+                      : item.status === 'exhausted'
+                        ? 'Limit Reached'
+                        : 'Active';
+                  return (
+                    <div key={item.codeHash} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div>
+                        <span className="font-mono font-semibold text-white">{item.codeHint}</span>
+                        <span className="ml-2 text-slate-400">{item.label}</span>
+                        {item.durationMs > 0 && (
+                          <span className="ml-2 text-slate-500">
+                            ({Math.round(item.durationMs / (60 * 60 * 1000))}h PRO)
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-slate-300">
+                        <span>
+                          {item.usedCount}/{item.maxUses} used • {statusLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleAdminCode(item)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                            item.active
+                              ? 'border-red-500/40 bg-red-500/10 text-red-200 hover:bg-red-500/20'
+                              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                          }`}
+                        >
+                          {item.active ? 'Revoke' : 'Restore'}
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-slate-300">
-                      {item.usedCount}/{item.maxUses} used • {item.active ? 'Active' : 'Disabled'}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

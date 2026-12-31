@@ -409,13 +409,28 @@ class NovaAuthManager(
             firebaseAuthProvider = { firebaseAuth }
         )
         if (outcome.ok) {
+            val nowMs = System.currentTimeMillis()
+            val serverEntitlement = outcome.entitlement?.takeIf {
+                it.uid == uid && it.isServerVerified && it.isActivePremium(uid, nowMs)
+            }
+            if (serverEntitlement != null && firebaseAuth?.currentUser?.uid == uid) {
+                _uiState.value = _uiState.value.copy(entitlement = serverEntitlement)
+            }
             val refreshed = entitlementRepository.verifyEntitlementFromServer(
                 signedInUid = uid,
                 firebaseAuthProvider = { firebaseAuth },
                 triggerBackendRefresh = false
             )
             if (firebaseAuth?.currentUser?.uid == uid) {
-                _uiState.value = _uiState.value.copy(entitlement = refreshed.entitlement)
+                val finalEntitlement = if (
+                    refreshed.verifiedFromServer &&
+                    refreshed.entitlement.isActivePremium(uid, System.currentTimeMillis())
+                ) {
+                    refreshed.entitlement
+                } else {
+                    serverEntitlement ?: refreshed.entitlement
+                }
+                _uiState.value = _uiState.value.copy(entitlement = finalEntitlement)
             }
         }
         return outcome

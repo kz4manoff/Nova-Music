@@ -771,4 +771,55 @@ class AccountSecurityTest {
         assertEquals("1d left", RewardDurationFormatter.formatRemaining(NovaRewardsConfig.REFERRAL_DURATION_MS))
         assertEquals("Expired", RewardDurationFormatter.formatRemaining(0L))
     }
+
+    @Test
+    fun rewardsRepoRoutingNormalizationAndErrorMapping() {
+        // Cloud Functions verifyPlayPurchase URL must NOT hijack rewards requests away from Pages backend.
+        assertEquals(
+            "https://nova-website-1tg.pages.dev",
+            RewardsRepository.resolveRewardsBaseUrl("https://us-central1-novamusic-prod.cloudfunctions.net/verifyPlayPurchase")
+        )
+        assertEquals(
+            "https://nova-website-1tg.pages.dev",
+            RewardsRepository.resolveRewardsBaseUrl("https://verifyplaypurchase-abc123.a.run.app")
+        )
+        assertEquals(
+            "https://nova-website-1tg.pages.dev",
+            RewardsRepository.resolveRewardsBaseUrl("")
+        )
+        assertEquals(
+            "https://nova-website-1tg.pages.dev",
+            RewardsRepository.resolveRewardsBaseUrl("https://nova-website-1tg.pages.dev/api/entitlement")
+        )
+
+        // Normalization matches backend (case-insensitive, whitespace, zero-width chars, Unicode dashes).
+        assertEquals(
+            "NOVA-WINTER-2026",
+            RewardsRepository.normalizeGiftCode("  nova\u2013winter\u200B\u00A0- 2026 \n")
+        )
+
+        // Distinct error messages never degrade to generic fallback.
+        assertEquals(
+            "This gift code has expired.",
+            RewardsRepository.mapRedeemErrorMessage(400, "GIFT_CODE_EXPIRED", null)
+        )
+        assertEquals(
+            "This gift code has been revoked and can no longer be redeemed.",
+            RewardsRepository.mapRedeemErrorMessage(400, "GIFT_CODE_REVOKED", null)
+        )
+        assertEquals(
+            "This gift code has reached its redemption limit.",
+            RewardsRepository.mapRedeemErrorMessage(409, "GIFT_CODE_EXHAUSTED", null)
+        )
+        assertEquals(
+            "Custom server message",
+            RewardsRepository.mapRedeemErrorMessage(400, "GIFT_CODE_REVOKED", "Custom server message")
+        )
+        assertTrue(
+            RewardsRepository.mapRedeemErrorMessage(404, null, null).contains("404")
+        )
+        assertTrue(
+            RewardsRepository.mapRedeemErrorMessage(401, "INVALID_ID_TOKEN", null).contains("session", ignoreCase = true)
+        )
+    }
 }
