@@ -97,6 +97,8 @@ import com.novamusic.player.auth.AccountProfile
 import com.novamusic.player.auth.AuthUiState
 import com.novamusic.player.auth.CloudSyncState
 import com.novamusic.player.auth.CloudSyncStatus
+import com.novamusic.player.auth.ListeningMinutesCalculator
+import com.novamusic.player.auth.ListeningMinutesState
 import com.novamusic.player.auth.RewardDurationFormatter
 import com.novamusic.player.auth.RewardsUiState
 import com.novamusic.player.auth.SubscriptionTier
@@ -127,6 +129,7 @@ fun AccountScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val rewardsState by viewModel.rewardsState.collectAsStateWithLifecycle()
+    val listeningMinutesState by viewModel.listeningMinutesState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val reducedMotion = LocalReducedMotion.current
@@ -233,6 +236,7 @@ fun AccountScreen(
                         profile = profile,
                         uiState = uiState,
                         rewardsState = rewardsState,
+                        listeningMinutesState = listeningMinutesState,
                         uidCopied = uidCopied,
                         referralCopied = referralCopied,
                         giftCodeInput = giftCodeInput,
@@ -269,6 +273,10 @@ fun AccountScreen(
                         onSyncNow = {
                             performHaptic()
                             viewModel.syncAccountDataNow()
+                        },
+                        onRetryListeningMinutes = {
+                            performHaptic()
+                            viewModel.retryListeningMinutesSync()
                         },
                         onManageSubscription = {
                             performHaptic()
@@ -443,6 +451,7 @@ private fun SignedInAccountContent(
     profile: AccountProfile,
     uiState: AuthUiState,
     rewardsState: RewardsUiState,
+    listeningMinutesState: ListeningMinutesState,
     uidCopied: Boolean,
     referralCopied: Boolean,
     giftCodeInput: String,
@@ -454,6 +463,7 @@ private fun SignedInAccountContent(
     onOpenOfficialPro: () -> Unit,
     onCopyUid: () -> Unit,
     onSyncNow: () -> Unit,
+    onRetryListeningMinutes: () -> Unit,
     onManageSubscription: () -> Unit,
     onRestorePurchases: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -588,6 +598,79 @@ private fun SignedInAccountContent(
                                 )
                             }
                         }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(Color.White.copy(alpha = 0.08f))
+                    )
+
+                    val listeningError = listeningMinutesState.errorMessage
+                    val formattedMinutes = remember(listeningMinutesState.minutes) {
+                        ListeningMinutesCalculator.formatTotalMinutes(listeningMinutesState.minutes)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (listeningError != null) {
+                                    Modifier.clickable(onClick = onRetryListeningMinutes)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.account_total_listening_minutes_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (listeningMinutesState.isLoading && listeningMinutesState.minutes == 0L) {
+                                        stringResource(R.string.account_total_listening_minutes_loading)
+                                    } else {
+                                        formattedMinutes
+                                    },
+                                    style = NovaMonoTelemetry.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (listeningMinutesState.isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = NovaRedGlow
+                                    )
+                                }
+                            }
+                            if (listeningError != null) {
+                                Text(
+                                    text = listeningError,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = NovaRedGlow,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = if (listeningError != null) Icons.Rounded.ErrorOutline else Icons.Rounded.History,
+                            contentDescription = if (listeningError != null) "Retry listening minutes sync" else "Total listening minutes",
+                            tint = if (listeningError != null) NovaRedGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }

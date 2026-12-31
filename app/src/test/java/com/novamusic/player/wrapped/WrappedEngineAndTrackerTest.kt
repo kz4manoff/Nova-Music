@@ -175,4 +175,96 @@ class WrappedEngineAndTrackerTest {
         )
         assertEquals(4, WrappedAnalyticsEngine.computeLongestStreak(days))
     }
+
+    @Test
+    fun topArtists_ranksUpToFiveAndExcludesUnknownArtists() {
+        val zone = ZoneOffset.UTC
+        val baseMs = LocalDateTime.of(2026, 8, 10, 20, 0).toInstant(zone).toEpochMilli()
+        val artists = listOf(
+            "Artist One" to 600_000L,
+            "Artist Two" to 500_000L,
+            "Artist Three" to 400_000L,
+            "Artist Four" to 300_000L,
+            "Artist Five" to 200_000L,
+            "Artist Six" to 100_000L,
+            "Unknown Artist" to 900_000L
+        )
+        val events = artists.mapIndexed { idx, (name, ms) ->
+            ListeningEventEntity(
+                id = (idx + 1).toLong(),
+                sessionId = "a_$idx",
+                songId = (idx + 1).toLong(),
+                trackKey = "song:$idx",
+                title = "Track $idx",
+                artist = name,
+                album = "Album $idx",
+                albumId = idx.toLong(),
+                genre = "Electronic",
+                artworkUri = "content://art/$idx",
+                trackDurationMs = ms,
+                listenedMs = ms,
+                startedAtMs = baseMs + idx * 1000L,
+                endedAtMs = baseMs + idx * 1000L + ms,
+                localYear = 2026,
+                localMonth = 8,
+                localDayKey = 20260810,
+                hourOfDay = 20,
+                countedPlay = true,
+                completed = true,
+                skipped = false
+            )
+        }
+
+        val range = WrappedAnalyticsEngine.buildPeriodRange(WrappedPeriod.THIS_YEAR, nowMs = baseMs, zoneId = zone)
+        val summary = WrappedAnalyticsEngine.aggregate(events, range, zoneId = zone)
+
+        assertTrue(summary.hasData)
+        assertEquals(5, summary.topArtists.size)
+        assertEquals(listOf(1, 2, 3, 4, 5), summary.topArtists.map { it.rank })
+        assertEquals("Artist One", summary.topArtists.first().name)
+        assertEquals("Artist One", summary.topArtist?.name)
+        assertEquals("Artist Five", summary.topArtists.last().name)
+        assertTrue(summary.topArtists.none { it.name.equals("Unknown Artist", ignoreCase = true) })
+    }
+
+    @Test
+    fun wrapped_handlesIncompleteMetadataGracefully() {
+        val zone = ZoneOffset.UTC
+        val baseMs = LocalDateTime.of(2026, 9, 1, 14, 0).toInstant(zone).toEpochMilli()
+        val events = listOf(
+            ListeningEventEntity(
+                id = 1L,
+                sessionId = "inc_1",
+                songId = 99L,
+                trackKey = "song:99",
+                title = "Untitled Demo",
+                artist = "Unknown",
+                album = "",
+                albumId = 0L,
+                genre = "(12)",
+                artworkUri = "",
+                trackDurationMs = 180_000L,
+                listenedMs = 60_000L,
+                startedAtMs = baseMs,
+                endedAtMs = baseMs + 60_000L,
+                localYear = 2026,
+                localMonth = 9,
+                localDayKey = 20260901,
+                hourOfDay = 14,
+                countedPlay = true,
+                completed = false,
+                skipped = false
+            )
+        )
+        val range = WrappedAnalyticsEngine.buildPeriodRange(WrappedPeriod.THIS_YEAR, nowMs = baseMs, zoneId = zone)
+        val summary = WrappedAnalyticsEngine.aggregate(events, range, zoneId = zone)
+
+        assertTrue(summary.hasData)
+        assertEquals(60_000L, summary.totalListeningMs)
+        assertTrue(summary.topArtists.isEmpty())
+        assertFalse(summary.hasReliableGenres)
+        assertTrue(summary.topGenres.isEmpty())
+        assertEquals(1, summary.topSongs.size)
+        assertNotNull(summary.personality)
+    }
 }

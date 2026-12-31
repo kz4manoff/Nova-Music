@@ -6,6 +6,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.novamusic.player.auth.ListeningMinutesCalculator
 import com.novamusic.player.auth.NovaCloudPaths
 import com.novamusic.player.database.dao.ListeningDao
 import com.novamusic.player.database.dao.WrappedSnapshotDao
@@ -21,6 +22,7 @@ data class CloudStatsSyncResult(
     val syncedSnapshotsCount: Int = 0,
     val restoredSnapshotsCount: Int = 0,
     val adoptedLegacyCount: Int = 0,
+    val totalListeningMinutes: Long = 0L,
     val success: Boolean = false,
     val errorMessage: String? = null
 )
@@ -288,6 +290,71 @@ class ListeningStatsCloudSyncManager(
                 SetOptions.merge()
             ).await()
 
+            // 4b. Mirror monotonic lifetime totalListeningMinutes onto the existing
+            //     users/{uid}/private/profile document (never resets or decreases).
+            val computedMinutes = ListeningMinutesCalculator.msToWholeMinutes(lifetime.totalListeningMs)
+            val syncedProfileMinutes = if (auth.currentUser?.uid == requestedUid) {
+                val profileRef = db.document(NovaCloudPaths.profile(requestedUid))
+                val currentUser = auth.currentUser
+                runCatching {
+                    db.runTransaction { tx ->
+                        val snap = tx.get(profileRef)
+                        if (snap.exists()) {
+                            val docUid = snap.getString("uid")
+                            if (!docUid.isNullOrBlank() && docUid != requestedUid) {
+                                return@runTransaction 0L
+                            }
+                            val existingMinutes = ListeningMinutesCalculator.clampMinutes(
+                                snap.getLong(ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES) ?: 0L
+                            )
+                            val merged = ListeningMinutesCalculator.mergeMonotonicMinutes(
+                                existingMinutes,
+                                computedMinutes
+                            )
+                            if (merged > existingMinutes) {
+                                tx.update(
+                                    profileRef,
+                                    mapOf(
+                                        ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES to merged,
+                                        "updatedAtEpochMs" to now
+                                    )
+                                )
+                            }
+                            merged
+                        } else if (currentUser != null && currentUser.uid == requestedUid) {
+                            val safeName = currentUser.displayName?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: currentUser.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                                ?: "NOVA Listener"
+                            val remotePhoto = currentUser.photoUrl?.toString()
+                                ?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+                                .orEmpty()
+                                .take(500)
+                            tx.set(
+                                profileRef,
+                                hashMapOf<String, Any>(
+                                    "uid" to requestedUid,
+                                    "displayName" to safeName.take(120),
+                                    "email" to currentUser.email.orEmpty().take(254),
+                                    "photoUrl" to remotePhoto,
+                                    "createdAtEpochMs" to (currentUser.metadata?.creationTimestamp ?: 0L).coerceAtLeast(0L),
+                                    "updatedAtEpochMs" to now,
+                                    ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES to computedMinutes
+                                )
+                            )
+                            computedMinutes
+                        } else {
+                            computedMinutes
+                        }
+                    }.await()
+                }.getOrElse { err ->
+                    Log.w(TAG, "Profile totalListeningMinutes merge skipped for uid=${requestedUid.take(6)}***", err)
+                    computedMinutes
+                }
+            } else {
+                computedMinutes
+            }
+
             val prioritizedPeriods = periods.sortedWith(
                 compareByDescending<CloudStatsModels.PeriodRollup> {
                     when (it.periodType) {
@@ -430,6 +497,7 @@ class ListeningStatsCloudSyncManager(
                 syncedSnapshotsCount = syncedSnapshotKeys.size,
                 restoredSnapshotsCount = restoredSnapshotsCount,
                 adoptedLegacyCount = adoptedCount,
+                totalListeningMinutes = syncedProfileMinutes,
                 success = true
             )
         } catch (err: Exception) {

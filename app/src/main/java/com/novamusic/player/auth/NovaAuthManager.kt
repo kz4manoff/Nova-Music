@@ -22,6 +22,8 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.novamusic.player.BuildConfig
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +57,9 @@ class NovaAuthManager(
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    private val _listeningMinutesState = MutableStateFlow(ListeningMinutesState())
+    val listeningMinutesState: StateFlow<ListeningMinutesState> = _listeningMinutesState.asStateFlow()
+
     val rewardsState: StateFlow<RewardsUiState> =
         rewardsRepository?.rewardsState ?: MutableStateFlow(RewardsUiState()).asStateFlow()
 
@@ -71,6 +76,8 @@ class NovaAuthManager(
     }
 
     private var lastObservedUid: String? = null
+    private var profileMinutesListener: ListenerRegistration? = null
+    private var listeningMinutesUid: String? = null
 
     private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
         val user = auth.currentUser
@@ -79,6 +86,7 @@ class NovaAuthManager(
         lastObservedUid = nextUid
 
         if (user == null) {
+            stopProfileMinutesListener()
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
             rewardsRepository?.resetState()
@@ -100,6 +108,7 @@ class NovaAuthManager(
         val profile = user.toAccountProfile()
         if (accountChanged) {
             // Immediately drop any previous account's entitlement and sync state before verifying new UID.
+            stopProfileMinutesListener()
             entitlementRepository.resetToFree()
             cloudSyncRepository.resetState()
             rewardsRepository?.resetState()
@@ -114,6 +123,7 @@ class NovaAuthManager(
             entitlement = if (accountChanged) SubscriptionEntitlement.FREE else _uiState.value.entitlement
         )
 
+        startProfileMinutesListener(profile.uid)
         scope.launch {
             syncProfileDocument(profile)
             entitlementRepository.startRealtimeListener(
@@ -275,6 +285,7 @@ class NovaAuthManager(
                 userProfile = profile,
                 infoMessage = "Signed in as ${profile.safeDisplayName}"
             )
+            startProfileMinutesListener(profile.uid)
             syncProfileDocument(profile)
             entitlementRepository.startRealtimeListener(
                 signedInUid = profile.uid,
@@ -350,6 +361,7 @@ class NovaAuthManager(
         runCatching { firebaseAuth?.signOut() }
         runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
         lastObservedUid = null
+        stopProfileMinutesListener()
         entitlementRepository.resetToFree()
         cloudSyncRepository.resetState()
         rewardsRepository?.resetState()
@@ -371,6 +383,7 @@ class NovaAuthManager(
      */
     fun refreshEntitlementOnForeground() {
         val uid = firebaseAuth?.currentUser?.uid ?: return
+        startProfileMinutesListener(uid)
         entitlementRepository.startRealtimeListener(
             signedInUid = uid,
             firebaseAuthProvider = { firebaseAuth }
@@ -686,6 +699,200 @@ class NovaAuthManager(
         }.onFailure { err ->
             Log.w(TAG, "Profile metadata sync skipped: ${err.message}")
         }
+    }
+
+    /**
+     * Attaches a real-time Firestore listener to `users/{uid}/private/profile` so
+     * `totalListeningMinutes` synchronizes live across devices and persists across
+     * logouts, logins, and app restarts.
+     */
+    fun startProfileMinutesListener(signedInUid: String, forceRestart: Boolean = false) {
+        val db = firestore
+        if (db == null || !NovaCloudPaths.isValidUid(signedInUid)) {
+            _listeningMinutesState.value = ListeningMinutesState(
+                uid = signedInUid,
+                isLoading = false,
+                errorMessage = if (db == null) "Firestore is not configured." else null
+            )
+            return
+        }
+        if (firebaseAuth?.currentUser?.uid != signedInUid) return
+        if (!forceRestart && listeningMinutesUid == signedInUid && profileMinutesListener != null) {
+            return
+        }
+
+        profileMinutesListener?.remove()
+        profileMinutesListener = null
+        listeningMinutesUid = signedInUid
+
+        val current = _listeningMinutesState.value
+        _listeningMinutesState.value = if (current.uid == signedInUid) {
+            current.copy(isLoading = !current.hasLoadedFromCloud, errorMessage = null)
+        } else {
+            ListeningMinutesState(uid = signedInUid, isLoading = true)
+        }
+
+        profileMinutesListener = db.document(NovaCloudPaths.profile(signedInUid))
+            .addSnapshotListener { snapshot, error ->
+                if (firebaseAuth?.currentUser?.uid != signedInUid || listeningMinutesUid != signedInUid) {
+                    return@addSnapshotListener
+                }
+                if (error != null) {
+                    Log.w(TAG, "Listening minutes snapshot error: ${error.code}", error)
+                    val prev = _listeningMinutesState.value
+                    _listeningMinutesState.value = prev.copy(
+                        uid = signedInUid,
+                        isLoading = false,
+                        errorMessage = ListeningMinutesCalculator.mapFirestoreErrorMessage(
+                            errorCode = error.code.name,
+                            rawMessage = error.message
+                        )
+                    )
+                    return@addSnapshotListener
+                }
+                if (snapshot == null) return@addSnapshotListener
+                if (snapshot.exists()) {
+                    val docUid = snapshot.getString("uid")
+                    if (docUid != null && docUid != signedInUid) {
+                        return@addSnapshotListener
+                    }
+                }
+                val cloudMinutes = ListeningMinutesCalculator.clampMinutes(
+                    snapshot.getLong(ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES) ?: 0L
+                )
+                val updatedAt = snapshot.getLong("updatedAtEpochMs") ?: 0L
+                val prev = _listeningMinutesState.value
+                val mergedMinutes = if (prev.uid == signedInUid) {
+                    ListeningMinutesCalculator.mergeMonotonicMinutes(cloudMinutes, prev.minutes)
+                } else {
+                    cloudMinutes
+                }
+                _listeningMinutesState.value = ListeningMinutesState(
+                    uid = signedInUid,
+                    minutes = mergedMinutes,
+                    isLoading = false,
+                    hasLoadedFromCloud = true,
+                    errorMessage = null,
+                    lastSyncedEpochMs = updatedAt
+                )
+            }
+    }
+
+    private fun stopProfileMinutesListener() {
+        profileMinutesListener?.remove()
+        profileMinutesListener = null
+        listeningMinutesUid = null
+        _listeningMinutesState.value = ListeningMinutesState()
+    }
+
+    /**
+     * Transactionally increases `totalListeningMinutes` on `users/{uid}/private/profile`
+     * when local accumulated playback minutes exceed the cloud value. Never decreases or resets.
+     */
+    suspend fun syncTotalListeningMinutesIfIncreased(
+        expectedUid: String,
+        candidateMinutes: Long
+    ) = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext
+        val user = firebaseAuth?.currentUser ?: return@withContext
+        if (user.uid != expectedUid || !NovaCloudPaths.isValidUid(expectedUid)) return@withContext
+
+        val safeCandidate = ListeningMinutesCalculator.clampMinutes(candidateMinutes)
+        if (safeCandidate <= 0L) return@withContext
+
+        val profileRef = db.document(NovaCloudPaths.profile(expectedUid))
+        val now = System.currentTimeMillis()
+        try {
+            val committedMinutes = db.runTransaction { tx ->
+                val snap = tx.get(profileRef)
+                if (snap.exists()) {
+                    val docUid = snap.getString("uid")
+                    if (!docUid.isNullOrBlank() && docUid != expectedUid) {
+                        return@runTransaction null
+                    }
+                    val existingMinutes = ListeningMinutesCalculator.clampMinutes(
+                        snap.getLong(ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES) ?: 0L
+                    )
+                    val merged = ListeningMinutesCalculator.mergeMonotonicMinutes(existingMinutes, safeCandidate)
+                    if (merged > existingMinutes) {
+                        tx.update(
+                            profileRef,
+                            mapOf(
+                                ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES to merged,
+                                "updatedAtEpochMs" to now
+                            )
+                        )
+                    }
+                    merged
+                } else {
+                    val profile = user.toAccountProfile()
+                    val remotePhotoUrl = profile.photoUrl
+                        ?.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+                        .orEmpty()
+                        .take(500)
+                    tx.set(
+                        profileRef,
+                        hashMapOf<String, Any>(
+                            "uid" to expectedUid,
+                            "displayName" to profile.safeDisplayName.take(120),
+                            "email" to profile.email.take(254),
+                            "photoUrl" to remotePhotoUrl,
+                            "createdAtEpochMs" to profile.createdAtEpochMs.coerceAtLeast(0L),
+                            "updatedAtEpochMs" to now,
+                            ListeningMinutesCalculator.FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES to safeCandidate
+                        )
+                    )
+                    safeCandidate
+                }
+            }.await()
+
+            if (committedMinutes != null && firebaseAuth.currentUser?.uid == expectedUid) {
+                val prev = _listeningMinutesState.value
+                val merged = if (prev.uid == expectedUid) {
+                    ListeningMinutesCalculator.mergeMonotonicMinutes(committedMinutes, prev.minutes)
+                } else {
+                    committedMinutes
+                }
+                _listeningMinutesState.value = prev.copy(
+                    uid = expectedUid,
+                    minutes = merged,
+                    isLoading = false,
+                    hasLoadedFromCloud = true,
+                    errorMessage = null,
+                    lastSyncedEpochMs = now
+                )
+            }
+        } catch (err: FirebaseFirestoreException) {
+            Log.w(TAG, "Failed to update totalListeningMinutes: ${err.code}", err)
+            if (firebaseAuth.currentUser?.uid == expectedUid) {
+                _listeningMinutesState.value = _listeningMinutesState.value.copy(
+                    uid = expectedUid,
+                    isLoading = false,
+                    errorMessage = ListeningMinutesCalculator.mapFirestoreErrorMessage(
+                        errorCode = err.code.name,
+                        rawMessage = err.message
+                    )
+                )
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "Unexpected error updating totalListeningMinutes", err)
+            if (firebaseAuth.currentUser?.uid == expectedUid) {
+                _listeningMinutesState.value = _listeningMinutesState.value.copy(
+                    uid = expectedUid,
+                    isLoading = false,
+                    errorMessage = ListeningMinutesCalculator.mapFirestoreErrorMessage(
+                        errorCode = err.javaClass.simpleName,
+                        rawMessage = err.message
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun retryListeningMinutesSync() {
+        val uid = firebaseAuth?.currentUser?.uid ?: return
+        startProfileMinutesListener(uid, forceRestart = true)
+        cloudSyncRepository.syncAllToCloud(uid)
     }
 
     private fun customAvatarFile(uid: String): File? {

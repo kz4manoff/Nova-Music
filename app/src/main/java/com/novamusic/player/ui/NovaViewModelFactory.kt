@@ -90,7 +90,8 @@ class NovaViewModelFactory(
                 WrappedViewModel(
                     wrappedRepository = container.wrappedRepository,
                     musicRepository = container.musicRepository,
-                    playerManager = container.audioPlayerManager
+                    playerManager = container.audioPlayerManager,
+                    authManager = container.authManager
                 ) as T
             }
             modelClass.isAssignableFrom(SettingsViewModel::class.java) -> {

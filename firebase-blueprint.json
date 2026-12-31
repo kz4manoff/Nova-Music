@@ -28,6 +28,12 @@
         },
         "updatedAtEpochMs": {
           "type": "integer"
+        },
+        "totalListeningMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000000,
+          "description": "Lifetime accumulated actual music playback time in whole minutes for this account. Monotonic non-decreasing; unrelated to Studio PRO subscription balance."
         }
       },
       "required": ["uid", "displayName", "email", "createdAtEpochMs", "updatedAtEpochMs"]

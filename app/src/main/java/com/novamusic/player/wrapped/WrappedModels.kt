@@ -26,7 +26,8 @@ data class WrappedTopArtist(
     val totalListeningMs: Long,
     val playCount: Int,
     val uniqueTracksCount: Int,
-    val sharePercent: Int
+    val sharePercent: Int,
+    val rank: Int = 1
 )
 
 @Immutable
@@ -85,6 +86,13 @@ data class WrappedPersonality(
     val highlights: List<String>
 )
 
+enum class WrappedShareCardType(val label: String, val subtitle: String) {
+    SUMMARY("Summary", "Full year-in-music poster"),
+    TOP_ARTISTS("Top Artists", "Your #1–#5 artist lineup"),
+    TOP_TRACKS("Top Tracks", "Most-played songs poster"),
+    PERSONALITY("Personality", "Your sonic archetype card")
+}
+
 @Immutable
 data class WrappedSummaryStats(
     val periodRange: WrappedPeriodRange,
@@ -99,6 +107,7 @@ data class WrappedSummaryStats(
     val activeDaysCount: Int = 0,
     val longestStreakDays: Int = 0,
     val topArtist: WrappedTopArtist? = null,
+    val topArtists: List<WrappedTopArtist> = emptyList(),
     val topSongs: List<WrappedTopSong> = emptyList(),
     val topAlbums: List<WrappedTopAlbum> = emptyList(),
     val hasReliableGenres: Boolean = false,

@@ -155,6 +155,50 @@ async function run() {
     await assertSucceeds(getDoc(doc(ownerDb, `users/${OWNER_UID}/private/favorites`)));
     await assertFails(getDoc(doc(otherDb, `users/${OWNER_UID}/private/favorites`)));
 
+    // 10. totalListeningMinutes on /users/{uid}/private/profile
+    const profileRef = doc(ownerDb, `users/${OWNER_UID}/private/profile`);
+    const now = Date.now();
+    await assertSucceeds(
+      setDoc(profileRef, {
+        uid: OWNER_UID,
+        displayName: "Nova Listener",
+        email: "listener@example.com",
+        photoUrl: "",
+        createdAtEpochMs: now - 10_000,
+        updatedAtEpochMs: now,
+        totalListeningMinutes: 42,
+      })
+    );
+    // Monotonic increase succeeds
+    await assertSucceeds(
+      updateDoc(profileRef, { totalListeningMinutes: 45, updatedAtEpochMs: now + 1000 })
+    );
+    // Unrelated profile edit preserves totalListeningMinutes and succeeds
+    await assertSucceeds(
+      updateDoc(profileRef, { displayName: "Updated Listener", updatedAtEpochMs: now + 2000 })
+    );
+    // Decrement, negative, non-int, and oversized values MUST FAIL
+    await assertFails(
+      updateDoc(profileRef, { totalListeningMinutes: 40, updatedAtEpochMs: now + 3000 })
+    );
+    await assertFails(
+      updateDoc(profileRef, { totalListeningMinutes: -1, updatedAtEpochMs: now + 3000 })
+    );
+    await assertFails(
+      updateDoc(profileRef, { totalListeningMinutes: 50.5, updatedAtEpochMs: now + 3000 })
+    );
+    await assertFails(
+      updateDoc(profileRef, { totalListeningMinutes: 100000001, updatedAtEpochMs: now + 3000 })
+    );
+    // Cross-user read & write on profile MUST FAIL
+    await assertFails(getDoc(doc(otherDb, `users/${OWNER_UID}/private/profile`)));
+    await assertFails(
+      updateDoc(doc(otherDb, `users/${OWNER_UID}/private/profile`), {
+        totalListeningMinutes: 99,
+        updatedAtEpochMs: now + 4000,
+      })
+    );
+
     console.log("All NOVA MUSIC Firestore security rules tests passed.");
   } finally {
     await testEnv.cleanup();

@@ -160,11 +160,11 @@ object WrappedAnalyticsEngine {
         val completedPlays = inRange.count { it.completed }
         val skippedCount = inRange.count { it.skipped }
 
-        // Top Artist (ranked by active listening time, then play count)
+        // Top 5 Artists (ranked by active listening time, then play count)
         val artistGroups = effectiveSource
             .filter { !isInvalidToken(it.artist.trim(), invalidArtistTokens) }
             .groupBy { it.artist.trim().lowercase(Locale.ROOT) }
-        val topArtist = artistGroups.values
+        val topArtists = artistGroups.values
             .map { group ->
                 val displayName = group.first().artist.trim()
                 val art = group.firstOrNull { it.artworkUri.isNotBlank() }?.artworkUri ?: MIN_RELIABLE_ARTWORK_FALLBACK
@@ -186,7 +186,9 @@ object WrappedAnalyticsEngine {
                 compareByDescending<WrappedTopArtist> { it.totalListeningMs }
                     .thenByDescending { it.playCount }
             )
-            .firstOrNull()
+            .take(5)
+            .mapIndexed { idx, artist -> artist.copy(rank = idx + 1) }
+        val topArtist = topArtists.firstOrNull()
 
         // Top 5 Songs (ranked by counted play count, then active listening time)
         val topSongs = effectiveSource
@@ -351,6 +353,7 @@ object WrappedAnalyticsEngine {
             activeDaysCount = distinctDays.size,
             longestStreakDays = longestStreakDays,
             topArtist = topArtist,
+            topArtists = topArtists,
             topSongs = topSongs,
             topAlbums = topAlbums,
             hasReliableGenres = topGenres.isNotEmpty(),

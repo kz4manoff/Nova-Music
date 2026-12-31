@@ -927,6 +927,59 @@ data class ProfileListeningStats(
 )
 
 /**
+ * Lifetime actual music playback time state stored on `users/{uid}/private/profile`
+ * under the field `totalListeningMinutes`. Strictly separate from Studio PRO balance/minutes.
+ */
+data class ListeningMinutesState(
+    val uid: String = "",
+    val minutes: Long = 0L,
+    val isLoading: Boolean = false,
+    val hasLoadedFromCloud: Boolean = false,
+    val errorMessage: String? = null,
+    val lastSyncedEpochMs: Long = 0L
+)
+
+/**
+ * Pure, JVM-testable conversion, bounds clamping, monotonic merging, and formatting helpers
+ * for the account `totalListeningMinutes` Firestore field.
+ */
+object ListeningMinutesCalculator {
+    const val FIRESTORE_FIELD_TOTAL_LISTENING_MINUTES = "totalListeningMinutes"
+    const val MS_PER_MINUTE = 60_000L
+    const val MAX_TOTAL_LISTENING_MINUTES = 100_000_000L
+
+    fun clampMinutes(rawMinutes: Long): Long =
+        rawMinutes.coerceIn(0L, MAX_TOTAL_LISTENING_MINUTES)
+
+    fun msToWholeMinutes(totalListeningMs: Long): Long =
+        clampMinutes(totalListeningMs.coerceAtLeast(0L) / MS_PER_MINUTE)
+
+    fun mergeMonotonicMinutes(cloudMinutes: Long, localMinutes: Long): Long =
+        maxOf(clampMinutes(cloudMinutes), clampMinutes(localMinutes))
+
+    fun formatTotalMinutes(minutes: Long): String {
+        val safe = clampMinutes(minutes)
+        return String.format(java.util.Locale.US, "%,d min", safe)
+    }
+
+    fun mapFirestoreErrorMessage(errorCode: String?, rawMessage: String?): String {
+        val code = errorCode?.uppercase().orEmpty()
+        val msg = rawMessage?.lowercase().orEmpty()
+        return when {
+            code.contains("PERMISSION_DENIED") || msg.contains("permission_denied") ||
+                msg.contains("missing or insufficient permissions") ->
+                "Unable to sync listening minutes (permission denied)."
+            code.contains("UNAVAILABLE") || code.contains("NETWORK") ||
+                msg.contains("unavailable") || msg.contains("offline") ||
+                msg.contains("unable to resolve host") || msg.contains("timeout") ->
+                "Offline — listening minutes will sync when reconnected."
+            else ->
+                "Could not sync listening minutes. Tap to retry."
+        }
+    }
+}
+
+/**
  * Canonical endpoints for the NOVA MUSIC official website purchase flow & rewards backend.
  */
 object NovaRewardsConfig {

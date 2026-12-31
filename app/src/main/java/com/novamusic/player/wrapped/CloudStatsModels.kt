@@ -271,8 +271,48 @@ object CloudStatsModels {
                     .put("playCount", it.playCount)
                     .put("uniqueTracksCount", it.uniqueTracksCount)
                     .put("sharePercent", it.sharePercent)
+                    .put("rank", it.rank)
             )
         }
+
+        val artistsArr = JSONArray()
+        stats.topArtists.take(5).forEach {
+            artistsArr.put(
+                JSONObject()
+                    .put("rank", it.rank)
+                    .put("name", it.name)
+                    .put("artworkUri", it.artworkUri)
+                    .put("totalListeningMs", it.totalListeningMs)
+                    .put("playCount", it.playCount)
+                    .put("uniqueTracksCount", it.uniqueTracksCount)
+                    .put("sharePercent", it.sharePercent)
+            )
+        }
+        obj.put("topArtists", artistsArr)
+
+        stats.personality?.let { p ->
+            val hlArr = JSONArray()
+            p.highlights.take(4).forEach { hlArr.put(it) }
+            obj.put(
+                "personality",
+                JSONObject()
+                    .put("archetypeTitle", p.archetypeTitle)
+                    .put("badgeLabel", p.badgeLabel)
+                    .put("description", p.description)
+                    .put("highlights", hlArr)
+            )
+        }
+
+        val hourlyArr = JSONArray()
+        stats.hourlyActivity.forEach {
+            hourlyArr.put(
+                JSONObject()
+                    .put("h", it.hourOfDay)
+                    .put("ms", it.totalListeningMs)
+                    .put("p", it.playCount)
+            )
+        }
+        obj.put("hourlyActivity", hourlyArr)
 
         val songsArr = JSONArray()
         stats.topSongs.forEach {
@@ -354,8 +394,65 @@ object CloudStatsModels {
                     totalListeningMs = it.optLong("totalListeningMs"),
                     playCount = it.optInt("playCount"),
                     uniqueTracksCount = it.optInt("uniqueTracksCount"),
-                    sharePercent = it.optInt("sharePercent")
+                    sharePercent = it.optInt("sharePercent"),
+                    rank = it.optInt("rank", 1)
                 )
+            }
+            val topArtistsList = mutableListOf<WrappedTopArtist>()
+            val artistsArr = obj.optJSONArray("topArtists")
+            if (artistsArr != null) {
+                for (i in 0 until artistsArr.length()) {
+                    val a = artistsArr.optJSONObject(i) ?: continue
+                    topArtistsList.add(
+                        WrappedTopArtist(
+                            name = a.optString("name"),
+                            artworkUri = a.optString("artworkUri"),
+                            totalListeningMs = a.optLong("totalListeningMs"),
+                            playCount = a.optInt("playCount"),
+                            uniqueTracksCount = a.optInt("uniqueTracksCount"),
+                            sharePercent = a.optInt("sharePercent"),
+                            rank = a.optInt("rank", i + 1)
+                        )
+                    )
+                }
+            }
+            val resolvedTopArtists = if (topArtistsList.isNotEmpty()) {
+                topArtistsList
+            } else {
+                listOfNotNull(topArtist)
+            }
+            val personalityObj = obj.optJSONObject("personality")
+            val personality = personalityObj?.let { p ->
+                val hlArr = p.optJSONArray("highlights")
+                val hl = mutableListOf<String>()
+                if (hlArr != null) {
+                    for (i in 0 until hlArr.length()) {
+                        hlArr.optString(i).takeIf { it.isNotBlank() }?.let(hl::add)
+                    }
+                }
+                val title = p.optString("archetypeTitle")
+                if (title.isNotBlank()) {
+                    WrappedPersonality(
+                        archetypeTitle = title,
+                        badgeLabel = p.optString("badgeLabel"),
+                        description = p.optString("description"),
+                        highlights = hl
+                    )
+                } else null
+            }
+            val hourly = mutableListOf<WrappedHourStat>()
+            val hourlyArr = obj.optJSONArray("hourlyActivity")
+            if (hourlyArr != null) {
+                for (i in 0 until hourlyArr.length()) {
+                    val hObj = hourlyArr.optJSONObject(i) ?: continue
+                    hourly.add(
+                        WrappedHourStat(
+                            hourOfDay = hObj.optInt("h", i),
+                            totalListeningMs = hObj.optLong("ms"),
+                            playCount = hObj.optInt("p")
+                        )
+                    )
+                }
             }
             val songs = mutableListOf<WrappedTopSong>()
             val songsArr = obj.optJSONArray("topSongs")
@@ -438,15 +535,18 @@ object CloudStatsModels {
                 skippedCount = obj.optInt("skippedCount"),
                 activeDaysCount = obj.optInt("activeDaysCount"),
                 longestStreakDays = obj.optInt("longestStreakDays"),
-                topArtist = topArtist,
+                topArtist = topArtist ?: resolvedTopArtists.firstOrNull(),
+                topArtists = resolvedTopArtists,
                 topSongs = songs,
                 topAlbums = albums,
                 hasReliableGenres = obj.optBoolean("hasReliableGenres"),
                 topGenres = genres,
+                hourlyActivity = hourly,
                 monthlyActivity = months,
                 peakHour = obj.optInt("peakHour"),
                 peakWindowLabel = obj.optString("peakWindowLabel"),
                 mostActiveDayLabel = obj.optString("mostActiveDayLabel"),
+                personality = personality,
                 primaryArtworkUri = obj.optString("primaryArtworkUri")
             )
         }.getOrNull()

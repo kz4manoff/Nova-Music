@@ -1,5 +1,6 @@
 package com.novamusic.player.wrapped
 
+import com.novamusic.player.auth.ListeningMinutesCalculator
 import com.novamusic.player.database.entities.ListeningEventEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -82,5 +83,55 @@ class CloudStatsSyncModelTest {
     fun snapshotKeys_areSanitizedAndStable() {
         val key = CloudStatsModels.buildSnapshotKey(WrappedPeriod.THIS_YEAR, "2025")
         assertEquals("THIS_YEAR_2025", key)
+    }
+
+    @Test
+    fun listeningMinutes_convertsWholeMinutesWithoutRoundingUp() {
+        assertEquals(0L, ListeningMinutesCalculator.msToWholeMinutes(-5_000L))
+        assertEquals(0L, ListeningMinutesCalculator.msToWholeMinutes(0L))
+        assertEquals(0L, ListeningMinutesCalculator.msToWholeMinutes(59_999L))
+        assertEquals(1L, ListeningMinutesCalculator.msToWholeMinutes(60_000L))
+        assertEquals(2L, ListeningMinutesCalculator.msToWholeMinutes(179_999L))
+        assertEquals(ListeningMinutesCalculator.MAX_TOTAL_LISTENING_MINUTES, ListeningMinutesCalculator.msToWholeMinutes(Long.MAX_VALUE))
+    }
+
+    @Test
+    fun listeningMinutes_mergeMonotonicPreventsResetAfterLogoutOrReinstall() {
+        // Reinstall/new device has 0 local minutes while cloud preserves 145
+        assertEquals(145L, ListeningMinutesCalculator.mergeMonotonicMinutes(cloudMinutes = 145L, localMinutes = 0L))
+        // Offline playback adds more minutes beyond cloud snapshot
+        assertEquals(160L, ListeningMinutesCalculator.mergeMonotonicMinutes(cloudMinutes = 145L, localMinutes = 160L))
+        // Stale or negative values never decrease stored count
+        assertEquals(145L, ListeningMinutesCalculator.mergeMonotonicMinutes(cloudMinutes = 145L, localMinutes = -10L))
+    }
+
+    @Test
+    fun listeningMinutes_deduplicatedRollupDoesNotDoubleCountSessions() {
+        val events = listOf(
+            event(sessionId = "s_dup", listenedMs = 120_000L),
+            event(sessionId = "s_dup", listenedMs = 150_000L),
+            event(sessionId = "s_other", listenedMs = 90_000L)
+        )
+        val (lifetime, _) = CloudStatsModels.computeRollups(events)
+        assertEquals(240_000L, lifetime.totalListeningMs)
+        assertEquals(4L, ListeningMinutesCalculator.msToWholeMinutes(lifetime.totalListeningMs))
+    }
+
+    @Test
+    fun listeningMinutes_formatsAndMapsErrorsCleanly() {
+        assertEquals("0 min", ListeningMinutesCalculator.formatTotalMinutes(0L))
+        assertEquals("1,240 min", ListeningMinutesCalculator.formatTotalMinutes(1_240L))
+        assertTrue(
+            ListeningMinutesCalculator.mapFirestoreErrorMessage("PERMISSION_DENIED", null)
+                .contains("permission", ignoreCase = true)
+        )
+        assertTrue(
+            ListeningMinutesCalculator.mapFirestoreErrorMessage("UNAVAILABLE", "offline")
+                .contains("offline", ignoreCase = true)
+        )
+        assertTrue(
+            ListeningMinutesCalculator.mapFirestoreErrorMessage("INTERNAL", "boom")
+                .contains("retry", ignoreCase = true)
+        )
     }
 }

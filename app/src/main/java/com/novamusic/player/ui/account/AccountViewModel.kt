@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novamusic.player.auth.AuthUiState
+import com.novamusic.player.auth.ListeningMinutesCalculator
+import com.novamusic.player.auth.ListeningMinutesState
 import com.novamusic.player.auth.NovaAuthManager
 import com.novamusic.player.auth.NovaRewardsConfig
 import com.novamusic.player.auth.ProfileArtistSummary
@@ -20,6 +22,8 @@ import com.novamusic.player.wrapped.WrappedRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,8 +36,70 @@ class AccountViewModel(
     val uiState: StateFlow<AuthUiState> = authManager.uiState
     val rewardsState: StateFlow<RewardsUiState> = authManager.rewardsState
 
+    private val allTimeSummaryFlow = wrappedRepository.observeWrappedSummary(WrappedPeriod.ALL_TIME)
+
+    val listeningMinutesState: StateFlow<ListeningMinutesState> = combine(
+        uiState.map { it.userProfile?.uid.orEmpty() }.distinctUntilChanged(),
+        authManager.listeningMinutesState,
+        allTimeSummaryFlow.map { ListeningMinutesCalculator.msToWholeMinutes(it.totalListeningMs) }
+            .distinctUntilChanged()
+    ) { signedInUid, cloudState, localMinutes ->
+        if (signedInUid.isBlank()) {
+            ListeningMinutesState()
+        } else {
+            val cloudMinutesForUser = if (cloudState.uid == signedInUid) cloudState.minutes else 0L
+            val effectiveMinutes = ListeningMinutesCalculator.mergeMonotonicMinutes(
+                cloudMinutes = cloudMinutesForUser,
+                localMinutes = localMinutes
+            )
+            cloudState.copy(
+                uid = signedInUid,
+                minutes = effectiveMinutes,
+                isLoading = cloudState.uid != signedInUid || cloudState.isLoading
+            )
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = ListeningMinutesState()
+    )
+
+    private var lastAutoSyncedUid: String = ""
+    private var lastAutoSyncedMinutes: Long = -1L
+
+    init {
+        viewModelScope.launch {
+            combine(
+                uiState.map { it.userProfile?.uid.orEmpty() }.distinctUntilChanged(),
+                authManager.listeningMinutesState,
+                allTimeSummaryFlow.map { ListeningMinutesCalculator.msToWholeMinutes(it.totalListeningMs) }
+                    .distinctUntilChanged()
+            ) { signedInUid, cloudState, localMinutes ->
+                Triple(signedInUid, cloudState, localMinutes)
+            }.collect { (signedInUid, cloudState, localMinutes) ->
+                if (signedInUid.isBlank()) {
+                    lastAutoSyncedUid = ""
+                    lastAutoSyncedMinutes = -1L
+                    return@collect
+                }
+                if (lastAutoSyncedUid != signedInUid) {
+                    lastAutoSyncedUid = signedInUid
+                    lastAutoSyncedMinutes = -1L
+                }
+                val cloudReady = cloudState.uid == signedInUid && cloudState.hasLoadedFromCloud
+                if (cloudReady &&
+                    localMinutes > cloudState.minutes &&
+                    localMinutes > lastAutoSyncedMinutes
+                ) {
+                    lastAutoSyncedMinutes = localMinutes
+                    authManager.syncTotalListeningMinutesIfIncreased(signedInUid, localMinutes)
+                }
+            }
+        }
+    }
+
     val profileStats: StateFlow<ProfileListeningStats> = combine(
-        wrappedRepository.observeWrappedSummary(WrappedPeriod.ALL_TIME),
+        allTimeSummaryFlow,
         musicRepository.favoriteSongs,
         musicRepository.playlistsWithSongs
     ) { summary, favorites, playlists ->
@@ -148,6 +214,12 @@ class AccountViewModel(
     fun syncAccountDataNow() {
         viewModelScope.launch {
             authManager.syncAccountDataNow()
+        }
+    }
+
+    fun retryListeningMinutesSync() {
+        viewModelScope.launch {
+            authManager.retryListeningMinutesSync()
         }
     }
 

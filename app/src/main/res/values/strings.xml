@@ -39,4 +39,8 @@
     <string name="rewards_upgrade_official_cta">Upgrade on Official Website</string>
     <string name="rewards_upgrade_official_note">Purchase Studio PRO securely on nova-website-1tg.pages.dev via PayPal. Access syncs automatically to your Firebase account.</string>
     <string name="rewards_refresh">Refresh Rewards</string>
+
+    <!-- Account Listening Statistics -->
+    <string name="account_total_listening_minutes_label">Total Listening Minutes</string>
+    <string name="account_total_listening_minutes_loading">Syncing…</string>
 </resources>
