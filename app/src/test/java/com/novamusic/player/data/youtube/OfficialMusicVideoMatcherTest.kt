@@ -202,7 +202,12 @@ class OfficialMusicVideoMatcherTest {
             var mode = "match"
 
             val fakeClient = object : DiscoverHttpClient {
-                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): DiscoverHttpResponse {
+                override fun isNetworkAvailable(): Boolean = mode != "offline"
+
+                override suspend fun getJson(url: String, headers: Map<String, String>): String =
+                    getResponse(url, headers).body
+
+                override suspend fun getResponse(url: String, headers: Map<String, String>): DiscoverHttpResponse {
                     requestCount.incrementAndGet()
                     if (mode == "offline") throw IOException("No network")
                     return when {
@@ -247,19 +252,11 @@ class OfficialMusicVideoMatcherTest {
                     }
                 }
 
-                override suspend fun postJson(
+                override suspend fun downloadFile(
                     url: String,
-                    jsonBody: String,
+                    destinationFile: File,
                     headers: Map<String, String>,
-                    timeoutMs: Int
-                ): DiscoverHttpResponse = DiscoverHttpResponse(501, "")
-
-                override suspend fun downloadToFile(
-                    url: String,
-                    targetFile: File,
-                    headers: Map<String, String>,
-                    timeoutMs: Int,
-                    onProgress: (Long, Long) -> Unit
+                    onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
                 ): DownloadedFileInfo = throw UnsupportedOperationException()
             }
 
